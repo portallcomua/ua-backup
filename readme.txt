@@ -4,7 +4,7 @@ Tags: backup, restore, migration, database
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 2.2.5
+Stable tag: 2.2.8
 License: GPLv2 or later
 
 == Description ==
@@ -62,6 +62,16 @@ UA Backup створює повну резервну копію WordPress-сай
 Important: installer must be run only on a new/empty target database. Make an additional copy of the destination hosting files before migration. Do not delete the original backup archive until the restored site has been checked.
 
 == Changelog ==
+
+= 2.2.8 =
+* Added Localhost-to-Hosting incremental Sync in Tools -> UA Backup: analyzes files and normalized database tables, leaves identical data untouched, and pushes only newer/changed files and selected tables with URL rewrite and automatic pre-sync snapshot.
+* Hardened backup AJAX step handler against HTML error/proxy responses (`Unexpected token '<'`) with output buffer cleaning, automatic retries, and shorter 1.8s chunk steps.
+* Fixed PHP 7.1-7.3 compatibility and installer wp-config regex syntax.
+
+= 2.2.7 =
+* Eliminated the 88% hang on large websites via chunked multi-step backup and background assembly recovery.
+* Added keyset DB pagination, batched INSERTs, CM_STORE for media/archives, DEFLATE level 1 for code, and split multi-part ZIP support without /tmp limits.
+* Added chunked SQL import and streaming multi-part extraction in installer.php plus full localhost/hosting compatibility fixes.
 
 = 2.2.5 =
 * Fixed a PHP syntax error in the standalone installer that caused HTTP 500 before the restore screen loaded.

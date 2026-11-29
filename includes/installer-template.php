@@ -2,6 +2,9 @@
 /* UA Backup standalone installer */
 @set_time_limit(0);
 @ini_set('memory_limit', '512M');
+if (function_exists('mysqli_report')) {
+    @mysqli_report(MYSQLI_REPORT_OFF);
+}
 $base = __DIR__;
 $privateDir = $base . '/.ua-backup-private';
 $manifestFile = is_file($privateDir . '/ua-backup.json') ? $privateDir . '/ua-backup.json' : $base . '/ua-backup.json';
@@ -13,6 +16,16 @@ $error = '';
 $tokenHash = isset($manifest['installer_token_hash']) ? (string) $manifest['installer_token_hash'] : '';
 $installerToken = isset($manifest['installer_token']) ? (string) $manifest['installer_token'] : '';
 if ($installerToken !== '' && $tokenHash !== '' && !hash_equals($tokenHash, hash('sha256', $installerToken))) $installerToken = '';
+
+function uab_progress_file($token, $baseDir) {
+    $hash = hash('sha256', (string) $token);
+    $private = $baseDir . '/.ua-backup-private';
+    if (is_dir($private) && is_writable($private)) {
+        return $private . '/.uab-restore-' . $hash . '.json';
+    }
+    return rtrim(sys_get_temp_dir(), '/\\') . '/uab-restore-' . $hash . '.json';
+}
+
 if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['uab_progress'])) {
     $progressToken = (string) ($_GET['token'] ?? '');
     if (!$tokenHash || !hash_equals($tokenHash, hash('sha256', $progressToken))) {
@@ -21,42 +34,125 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET' && isset($_GET['uab_progress'])) {
         echo json_encode(['percent' => 0, 'message' => 'Невірний ключ']);
         exit;
     }
-    $progressFile = sys_get_temp_dir() . '/uab-restore-' . hash('sha256', $progressToken) . '.json';
+    $progressFile = uab_progress_file($progressToken, $base);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store, no-cache, must-revalidate');
-    echo is_file($progressFile) ? file_get_contents($progressFile) : json_encode(['percent' => 0, 'message' => 'Підготовка відновлення']);
+    $content = is_file($progressFile) ? @file_get_contents($progressFile) : false;
+    echo $content !== false ? $content : json_encode(['percent' => 0, 'message' => 'Підготовка відновлення']);
     exit;
 }
-session_start();
+
+if (session_status() !== PHP_SESSION_ACTIVE) {
+    @session_start();
+}
 $stage = isset($_SESSION['uab_stage']) ? (string) $_SESSION['uab_stage'] : 'start';
 $tokenOk = false;
 
 function uab_h($value) { return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8'); }
-function uab_set_progress($token, $percent, $message) {
-    $file = sys_get_temp_dir() . '/uab-restore-' . hash('sha256', $token) . '.json';
-    file_put_contents($file, json_encode(['percent' => max(0, min(100, (int) $percent)), 'message' => (string) $message]), LOCK_EX);
+
+function uab_set_progress($token, $percent, $message, $baseDir = __DIR__) {
+    $file = uab_progress_file($token, $baseDir);
+    @file_put_contents($file, json_encode(['percent' => max(0, min(100, (int) $percent)), 'message' => (string) $message]), LOCK_EX);
 }
+
 function uab_stop($message) { throw new RuntimeException($message); }
+
 function uab_ident($value) {
-    if (!preg_match('/^[A-Za-z0-9_]+$/', $value)) uab_stop('Некоректний префікс таблиць.');
-    return chr(96) . str_replace(chr(96), chr(96) . chr(96), $value) . chr(96);
+    if (!preg_match('/^[A-Za-z0-9_]+$/', (string) $value)) uab_stop('Некоректний префікс таблиць.');
+    return chr(96) . str_replace(chr(96), chr(96) . chr(96), (string) $value) . chr(96);
 }
-function uab_sql_statements($file) {
+
+function uab_detect_site_url() {
+    $host = trim((string) ($_SERVER['HTTP_HOST'] ?? ''));
+    if ($host === '') return '';
+    $isHttps = (!empty($_SERVER['HTTPS']) && strtolower((string) $_SERVER['HTTPS']) !== 'off')
+        || strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https'
+        || (int) ($_SERVER['SERVER_PORT'] ?? 0) === 443;
+    $scheme = $isHttps ? 'https' : 'http';
+    $scriptDir = str_replace('\\', '/', dirname((string) ($_SERVER['SCRIPT_NAME'] ?? '/')));
+    $scriptDir = rtrim($scriptDir, '/');
+    return $scheme . '://' . $host . ($scriptDir === '' || $scriptDir === '.' ? '' : $scriptDir);
+}
+
+function uab_parse_db_host($hostInput) {
+    $hostInput = trim((string) $hostInput);
+    $host = $hostInput;
+    $port = null;
+    $socket = null;
+    if ($hostInput !== '' && $hostInput[0] === '[') {
+        if (preg_match('/^\[([^\]]+)\](?::(\d+))?$/', $hostInput, $m)) {
+            $host = $m[1];
+            if (!empty($m[2])) $port = (int) $m[2];
+        }
+    } elseif (strpos($hostInput, ':') !== false) {
+        $pos = strpos($hostInput, ':');
+        $left = substr($hostInput, 0, $pos);
+        $right = substr($hostInput, $pos + 1);
+        if ($right !== '' && ctype_digit($right)) {
+            $host = $left !== '' ? $left : 'localhost';
+            $port = (int) $right;
+        } elseif ($right !== '' && ($right[0] === '/' || strpos($right, '.sock') !== false)) {
+            $host = $left !== '' ? $left : 'localhost';
+            $socket = $right;
+        }
+    }
+    return [$host, $port, $socket];
+}
+
+function uab_mysqli_connect($hostInput, $user, $pass, $dbName) {
+    list($host, $port, $socket) = uab_parse_db_host($hostInput);
+    $mysqli = mysqli_init();
+    if (!$mysqli) uab_stop('Не вдалося ініціалізувати клієнт MySQL (mysqli).');
+    @$mysqli->options(MYSQLI_OPT_CONNECT_TIMEOUT, 15);
+    if ($port !== null && $socket !== null) {
+        $ok = @$mysqli->real_connect($host, $user, $pass, $dbName, $port, $socket);
+    } elseif ($port !== null) {
+        $ok = @$mysqli->real_connect($host, $user, $pass, $dbName, $port);
+    } elseif ($socket !== null) {
+        $ok = @$mysqli->real_connect($host, $user, $pass, $dbName, 3306, $socket);
+    } else {
+        $ok = @$mysqli->real_connect($host, $user, $pass, $dbName);
+    }
+    if (!$ok || $mysqli->connect_errno) {
+        $err = $mysqli->connect_error ?: 'Невідома помилка підключення';
+        @$mysqli->close();
+        uab_stop('Помилка підключення до БД: ' . $err);
+    }
+    $mysqli->set_charset('utf8mb4');
+    return $mysqli;
+}
+
+function uab_sql_statements_chunk($file, $startOffset = 0, $maxSeconds = 0.0, &$nextOffset = 0, &$reachedEof = true) {
     $fh = fopen($file, 'rb');
     if (!$fh) uab_stop('Не вдалося відкрити файл бази даних.');
+    $startOffset = max(0, (int) $startOffset);
+    if ($startOffset > 0 && fseek($fh, $startOffset) !== 0) {
+        fclose($fh);
+        uab_stop('Не вдалося перейти до позиції SQL-файлу.');
+    }
+    $posInFile = $startOffset;
     $buffer = '';
     $quote = '';
     $escape = false;
     $lineComment = false;
     $blockComment = false;
+    $tail = '';
+    $startedAt = microtime(true);
+    $yielded = 0;
+    $stoppedEarly = false;
     try {
-        while (!feof($fh)) {
-            $chunk = fread($fh, 65536);
-            if ($chunk === false) uab_stop('Помилка читання SQL-файлу.');
+        while (!feof($fh) || $tail !== '') {
+            $raw = !feof($fh) ? fread($fh, 65536) : '';
+            if ($raw === false) uab_stop('Помилка читання SQL-файлу.');
+            $eof = feof($fh);
+            $chunk = $tail . $raw;
             $len = strlen($chunk);
-            for ($i = 0; $i < $len; $i++) {
+            $limit = $eof ? $len : max(0, $len - 2);
+            $i = 0;
+            for (; $i < $limit; $i++) {
                 $ch = $chunk[$i];
                 $next = ($i + 1 < $len) ? $chunk[$i + 1] : '';
+                $next2 = ($i + 2 < $len) ? $chunk[$i + 2] : '';
                 if ($lineComment) {
                     if ($ch === "\n") { $lineComment = false; $buffer .= "\n"; }
                     continue;
@@ -75,60 +171,167 @@ function uab_sql_statements($file) {
                     }
                     continue;
                 }
-                if ($ch === '-' && $next === '-' && ($i + 2 >= $len || ctype_space($chunk[$i + 2]))) { $lineComment = true; $i++; continue; }
+                if ($ch === '-' && $next === '-' && ($next2 === '' || ctype_space($next2))) { $lineComment = true; $i++; continue; }
                 if ($ch === '#') { $lineComment = true; continue; }
                 if ($ch === '/' && $next === '*') { $blockComment = true; $i++; continue; }
                 if ($ch === "'" || $ch === '"' || $ch === chr(96)) { $quote = $ch; $buffer .= $ch; continue; }
                 if ($ch === ';') {
                     $statement = trim($buffer);
                     $buffer = '';
-                    if ($statement !== '') yield $statement;
+                    $nextOffset = $posInFile + $i + 1;
+                    if ($statement !== '') {
+                        $yielded++;
+                        yield $statement;
+                        if ($maxSeconds > 0.0 && $yielded >= 1 && (microtime(true) - $startedAt) >= $maxSeconds) {
+                            $stoppedEarly = true;
+                            $reachedEof = false;
+                            return;
+                        }
+                    }
                     continue;
                 }
                 $buffer .= $ch;
             }
+            $posInFile += $i;
+            $tail = $eof ? '' : substr($chunk, $i);
         }
         $statement = trim($buffer);
+        $nextOffset = (int) filesize($file);
+        $reachedEof = true;
         if ($statement !== '') yield $statement;
-    } finally { fclose($fh); }
-}
-function uab_import_sql($mysqli, $file, $token) {
-    uab_set_progress($token, 3, 'Аналіз SQL-файлу');
-    $total = 0;
-    foreach (uab_sql_statements($file) as $unused) $total++;
-    if ($total < 1) uab_stop('Файл бази даних порожній або не містить команд.');
-    $count = 0;
-    foreach (uab_sql_statements($file) as $sql) {
-        if (stripos($sql, 'SET NAMES') === 0 || stripos($sql, 'SET FOREIGN_KEY_CHECKS') === 0) {
-            if (!$mysqli->query($sql)) uab_stop('Помилка SQL: ' . $mysqli->error);
-            continue;
+    } finally {
+        if (!$stoppedEarly) {
+            $nextOffset = (int) filesize($file);
+            $reachedEof = true;
         }
-        if (!$mysqli->query($sql)) uab_stop('Помилка імпорту бази даних: ' . $mysqli->error);
-        $count++;
-        if ($count % 10 === 0 || $count === $total) {
-            $percent = 5 + (int) floor(68 * $count / $total);
-            uab_set_progress($token, $percent, 'Імпорт бази даних: ' . $count . ' із ' . $total . ' SQL-команд');
-        }
+        fclose($fh);
     }
-    uab_set_progress($token, 74, 'Базу даних імпортовано');
 }
+
+function uab_prepare_sql_statement($sql, $supportsUtf8mb4_0900) {
+    if (!$supportsUtf8mb4_0900 && stripos($sql, 'CREATE TABLE') === 0) {
+        $sql = str_ireplace(
+            ['utf8mb4_0900_ai_ci', 'utf8mb4_0900_as_cs', 'utf8mb4_0900_as_ci', 'utf8mb4_uca1400_ai_ci'],
+            'utf8mb4_unicode_ci',
+            $sql
+        );
+    }
+    if (preg_match('/^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:ALGORITHM\s*=|DEFINER\s*=|SQL\s+SECURITY|VIEW|TRIGGER|PROCEDURE|FUNCTION)/i', $sql)) {
+        $sql = preg_replace('/\sDEFINER\s*=\s*(?:`[^`]+`|\'[^\']+\'|[^\s@]+)@(?:`[^`]+`|\'[^\']+\'|[^\s]+)/i', '', $sql);
+        $sql = preg_replace('/\sSQL\s+SECURITY\s+DEFINER/i', ' SQL SECURITY INVOKER', $sql);
+    }
+    return $sql;
+}
+
+function uab_import_sql_step($mysqli, $file, $token, $startOffset = 0, $maxSeconds = 0.0, $baseDir = __DIR__) {
+    $fileSize = max(1, (int) @filesize($file));
+    $supports0900 = false;
+    $collRes = @$mysqli->query("SHOW COLLATION LIKE 'utf8mb4_0900_ai_ci'");
+    if ($collRes) {
+        $supports0900 = $collRes->num_rows > 0;
+        $collRes->free();
+    }
+
+    @$mysqli->query("SET NAMES utf8mb4");
+    @$mysqli->query("SET SESSION sql_mode='NO_AUTO_VALUE_ON_ZERO'");
+    @$mysqli->query("SET FOREIGN_KEY_CHECKS=0");
+    @$mysqli->query("SET UNIQUE_CHECKS=0");
+    @$mysqli->query("SET AUTOCOMMIT=0");
+
+    $count = 0;
+    $nextOffset = $startOffset;
+    $reachedEof = true;
+    $lastProgressAt = 0;
+    try {
+        foreach (uab_sql_statements_chunk($file, $startOffset, $maxSeconds, $nextOffset, $reachedEof) as $sql) {
+            if (stripos($sql, 'SET NAMES') === 0 || stripos($sql, 'SET FOREIGN_KEY_CHECKS') === 0 || stripos($sql, 'SET SESSION sql_mode') === 0) {
+                if (!$mysqli->query($sql)) uab_stop('Помилка SQL: ' . $mysqli->error);
+                continue;
+            }
+            $preparedSql = uab_prepare_sql_statement($sql, $supports0900);
+            if (!$mysqli->query($preparedSql)) {
+                uab_stop('Помилка імпорту бази даних: ' . $mysqli->error);
+            }
+            $count++;
+            if ($count % 250 === 0) {
+                @$mysqli->query('COMMIT');
+            }
+            if ($maxSeconds <= 0.0 && ($count - $lastProgressAt >= 25 || $nextOffset >= $fileSize)) {
+                $lastProgressAt = $count;
+                $ratio = min(1.0, max(0.0, $nextOffset / $fileSize));
+                $percent = 5 + (int) floor(68 * $ratio);
+                uab_set_progress($token, $percent, 'Імпорт бази даних: ' . $count . ' SQL-команд (' . (int) floor($ratio * 100) . '%)', $baseDir);
+            }
+        }
+        @$mysqli->query('COMMIT');
+    } finally {
+        @$mysqli->query('SET AUTOCOMMIT=1');
+        @$mysqli->query('SET UNIQUE_CHECKS=1');
+        @$mysqli->query('SET FOREIGN_KEY_CHECKS=1');
+    }
+
+    $ratio = min(1.0, max(0.0, $nextOffset / $fileSize));
+    $percent = $reachedEof ? 74 : (5 + (int) floor(68 * $ratio));
+    uab_set_progress($token, $percent, $reachedEof ? 'Базу даних імпортовано' : ('Імпорт бази даних: ' . (int) floor($ratio * 100) . '%'), $baseDir);
+    return ['next_offset' => $nextOffset, 'file_size' => $fileSize, 'done' => $reachedEof, 'count' => $count, 'percent' => $percent];
+}
+
+function uab_import_sql($mysqli, $file, $token, $baseDir = __DIR__) {
+    uab_set_progress($token, 3, 'Підготовка імпорту бази даних', $baseDir);
+    $res = uab_import_sql_step($mysqli, $file, $token, 0, 0.0, $baseDir);
+    if ($res['count'] < 1) uab_stop('Файл бази даних порожній або не містить команд.');
+}
+
 function uab_replace_recursive($value, $old, $new) {
     if (is_string($value)) return str_replace($old, $new, $value);
     if (is_array($value)) { foreach ($value as $k => $v) $value[$k] = uab_replace_recursive($v, $old, $new); return $value; }
     if (is_object($value)) { foreach ($value as $k => $v) $value->$k = uab_replace_recursive($v, $old, $new); return $value; }
     return $value;
 }
+
+function uab_replace_serialized_string($raw, $oldUrl, $newUrl) {
+    $hasObject = (bool) preg_match('/(?:^|[{;])(?:O|C):\d+:"/', $raw);
+    if (!$hasObject) {
+        $value = @unserialize($raw, ['allowed_classes' => false]);
+        if ($value !== false || $raw === 'b:0;') {
+            return serialize(uab_replace_recursive($value, $oldUrl, $newUrl));
+        }
+    }
+    if (preg_match('/^(?:a|O|C|s|i|d|b|N):/', $raw)) {
+        $out = '';
+        $pos = 0;
+        $totalLen = strlen($raw);
+        while ($pos < $totalLen && preg_match('/s:(\d+):"/', $raw, $m, PREG_OFFSET_CAPTURE, $pos)) {
+            $matchStart = $m[0][1];
+            $valStart = $matchStart + strlen($m[0][0]);
+            $byteLen = (int) $m[1][0];
+            if ($valStart + $byteLen + 2 <= $totalLen && substr($raw, $valStart + $byteLen, 2) === '";') {
+                $out .= substr($raw, $pos, $matchStart - $pos);
+                $inner = substr($raw, $valStart, $byteLen);
+                $newInner = str_replace($oldUrl, $newUrl, $inner);
+                $out .= 's:' . strlen($newInner) . ':"' . $newInner . '";';
+                $pos = $valStart + $byteLen + 2;
+            } else {
+                $out .= substr($raw, $pos, $valStart - $pos);
+                $pos = $valStart;
+            }
+        }
+        $out .= substr($raw, $pos);
+        if ($out !== $raw) return $out;
+    }
+    return str_replace($oldUrl, $newUrl, $raw);
+}
+
 function uab_replace_serialized_column($mysqli, $table, $idColumn, $valueColumn, $oldUrl, $newUrl) {
+    if (!$oldUrl || !$newUrl || $oldUrl === $newUrl) return;
     $old = $mysqli->real_escape_string($oldUrl);
-    $result = $mysqli->query("SELECT " . $idColumn . ", " . $valueColumn . " FROM " . $table . " WHERE " . $valueColumn . " LIKE '%" . $old . "%'");
+    $result = @$mysqli->query("SELECT " . $idColumn . ", " . $valueColumn . " FROM " . $table . " WHERE " . $valueColumn . " LIKE '%" . $old . "%'");
     if (!$result) return;
-    $stmt = $mysqli->prepare("UPDATE " . $table . " SET " . $valueColumn . "=? WHERE " . $idColumn . "=?");
+    $stmt = @$mysqli->prepare("UPDATE " . $table . " SET " . $valueColumn . "=? WHERE " . $idColumn . "=?");
     if (!$stmt) { $result->free(); return; }
     while ($row = $result->fetch_assoc()) {
         $raw = (string) $row[$valueColumn];
-        $value = @unserialize($raw, ['allowed_classes' => false]);
-        if ($value !== false || $raw === 'b:0;') $updated = serialize(uab_replace_recursive($value, $oldUrl, $newUrl));
-        else $updated = str_replace($oldUrl, $newUrl, $raw);
+        $updated = uab_replace_serialized_string($raw, $oldUrl, $newUrl);
         if ($updated !== $raw) {
             $id = (int) $row[$idColumn];
             $stmt->bind_param('si', $updated, $id);
@@ -138,18 +341,70 @@ function uab_replace_serialized_column($mysqli, $table, $idColumn, $valueColumn,
     $stmt->close();
     $result->free();
 }
-function uab_rewrite_urls($mysqli, $prefix, $oldUrl, $newUrl) {
-    if (!$oldUrl || !$newUrl || $oldUrl === $newUrl) return;
+
+function uab_table_exists($mysqli, $tableName) {
+    $esc = $mysqli->real_escape_string($tableName);
+    $res = @$mysqli->query("SHOW TABLES LIKE '" . $esc . "'");
+    if (!$res) return false;
+    $exists = $res->num_rows > 0;
+    $res->free();
+    return $exists;
+}
+
+function uab_rewrite_urls($mysqli, $prefix, $oldUrls, $newUrl) {
+    $newUrl = rtrim((string) $newUrl, '/');
+    if ($newUrl === '') return;
+    $pairs = [];
+    foreach ((array) $oldUrls as $candidate) {
+        $candidate = rtrim((string) $candidate, '/');
+        if ($candidate !== '' && $candidate !== $newUrl) {
+            $pairs[$candidate] = $newUrl;
+            $escapedOld = str_replace('/', '\\/', $candidate);
+            $escapedNew = str_replace('/', '\\/', $newUrl);
+            if ($escapedOld !== $candidate) {
+                $pairs[$escapedOld] = $escapedNew;
+            }
+        }
+    }
+    if (!$pairs) return;
+    uksort($pairs, static function ($a, $b) { return strlen($b) <=> strlen($a); });
+
     $options = uab_ident($prefix . 'options');
     $posts = uab_ident($prefix . 'posts');
     $meta = uab_ident($prefix . 'postmeta');
-    $old = $mysqli->real_escape_string($oldUrl);
-    $new = $mysqli->real_escape_string($newUrl);
-    $mysqli->query("UPDATE " . $options . " SET option_value='" . $new . "' WHERE option_name IN ('siteurl','home')");
-    $mysqli->query("UPDATE " . $posts . " SET post_content=REPLACE(post_content,'" . $old . "','" . $new . "'), guid=REPLACE(guid,'" . $old . "','" . $new . "')");
-    uab_replace_serialized_column($mysqli, $options, 'option_id', 'option_value', $oldUrl, $newUrl);
-    uab_replace_serialized_column($mysqli, $meta, 'meta_id', 'meta_value', $oldUrl, $newUrl);
+    $newEsc = $mysqli->real_escape_string($newUrl);
+    if (uab_table_exists($mysqli, $prefix . 'options')) {
+        @$mysqli->query("UPDATE " . $options . " SET option_value='" . $newEsc . "' WHERE option_name IN ('siteurl','home')");
+    }
+
+    foreach ($pairs as $oldVal => $newVal) {
+        $oldEsc = $mysqli->real_escape_string($oldVal);
+        $newValEsc = $mysqli->real_escape_string($newVal);
+        if (uab_table_exists($mysqli, $prefix . 'posts')) {
+            @$mysqli->query("UPDATE " . $posts . " SET post_content=REPLACE(post_content,'" . $oldEsc . "','" . $newValEsc . "'), guid=REPLACE(guid,'" . $oldEsc . "','" . $newValEsc . "')");
+        }
+        if (uab_table_exists($mysqli, $prefix . 'comments')) {
+            $comments = uab_ident($prefix . 'comments');
+            @$mysqli->query("UPDATE " . $comments . " SET comment_author_url=REPLACE(comment_author_url,'" . $oldEsc . "','" . $newValEsc . "'), comment_content=REPLACE(comment_content,'" . $oldEsc . "','" . $newValEsc . "')");
+        }
+        if (uab_table_exists($mysqli, $prefix . 'options')) {
+            uab_replace_serialized_column($mysqli, $options, 'option_id', 'option_value', $oldVal, $newVal);
+        }
+        if (uab_table_exists($mysqli, $prefix . 'postmeta')) {
+            uab_replace_serialized_column($mysqli, $meta, 'meta_id', 'meta_value', $oldVal, $newVal);
+        }
+        if (uab_table_exists($mysqli, $prefix . 'termmeta')) {
+            uab_replace_serialized_column($mysqli, uab_ident($prefix . 'termmeta'), 'meta_id', 'meta_value', $oldVal, $newVal);
+        }
+        if (uab_table_exists($mysqli, $prefix . 'usermeta')) {
+            uab_replace_serialized_column($mysqli, uab_ident($prefix . 'usermeta'), 'umeta_id', 'meta_value', $oldVal, $newVal);
+        }
+        if (uab_table_exists($mysqli, $prefix . 'commentmeta')) {
+            uab_replace_serialized_column($mysqli, uab_ident($prefix . 'commentmeta'), 'meta_id', 'meta_value', $oldVal, $newVal);
+        }
+    }
 }
+
 function uab_remove_tree($dir) {
     if (!is_dir($dir)) return;
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
@@ -159,119 +414,274 @@ function uab_remove_tree($dir) {
     }
     @rmdir($dir);
 }
-function uab_prepare_site_files($base, $token) {
-    $privateNestedZip = $base . '/.ua-backup-private/site-files.zip';
-    $nestedZip = is_file($privateNestedZip) ? $privateNestedZip : $base . '/site-files.zip';
-    if (is_file($nestedZip)) {
-        $target = sys_get_temp_dir() . '/uab-files-' . hash('sha256', $token);
-        uab_remove_tree($target);
-        if (!mkdir($target, 0700, true) && !is_dir($target)) uab_stop('Не вдалося створити тимчасову папку для файлів сайту.');
-        $zip = new ZipArchive();
-        if ($zip->open($nestedZip, ZipArchive::CHECKCONS) !== true) uab_stop('Внутрішній архів файлів пошкоджений.');
-        for ($i = 0; $i < $zip->numFiles; $i++) {
-            $name = str_replace(chr(92), '/', (string) $zip->getNameIndex($i));
-            $parts = explode('/', $name);
-            if ($name === '' || $name[0] === '/' || preg_match('/^[A-Za-z]:/', $name) || strpos($name, "\0") !== false || in_array('..', $parts, true)) {
-                $zip->close();
-                uab_stop('У резервній копії виявлено небезпечний шлях.');
+
+function uab_find_file_archives($base, $manifest = []) {
+    $archives = [];
+    if (!empty($manifest['file_parts']) && is_array($manifest['file_parts'])) {
+        foreach ($manifest['file_parts'] as $part) {
+            $rel = ltrim(str_replace('\\', '/', (string) $part), '/');
+            if ($rel !== '' && strpos($rel, '..') === false && is_file($base . '/' . $rel)) {
+                $archives[] = $base . '/' . $rel;
             }
-            $opsys = 0;
-            $attributes = 0;
-            if ($zip->getExternalAttributesIndex($i, $opsys, $attributes)) {
-                $type = ($attributes >> 16) & 0170000;
-                if ($type === 0120000) {
+        }
+    }
+    if ($archives) return $archives;
+
+    $multi = @glob($base . '/.ua-backup-private/site-files-*.zip') ?: [];
+    if ($multi) {
+        sort($multi, SORT_STRING);
+        return $multi;
+    }
+    $privateNestedZip = $base . '/.ua-backup-private/site-files.zip';
+    if (is_file($privateNestedZip)) return [$privateNestedZip];
+    $rootNestedZip = $base . '/site-files.zip';
+    if (is_file($rootNestedZip)) return [$rootNestedZip];
+    return [];
+}
+
+function uab_validate_zip_entry($name, $zip, $index) {
+    $name = str_replace(chr(92), '/', (string) $name);
+    $trimmed = trim($name, '/');
+    $parts = explode('/', $trimmed);
+    if ($name === '' || $name[0] === '/' || preg_match('/^[A-Za-z]:/', $name) || strpos($name, "\0") !== false || in_array('..', $parts, true)) {
+        $zip->close();
+        uab_stop('У резервній копії виявлено небезпечний шлях.');
+    }
+    $opsys = 0;
+    $attributes = 0;
+    if ($zip->getExternalAttributesIndex($index, $opsys, $attributes)) {
+        $type = ($attributes >> 16) & 0170000;
+        if ($type === 0120000) {
+            $zip->close();
+            uab_stop('Резервна копія містить символічне посилання. Відновлення зупинено.');
+        }
+    }
+    return $name;
+}
+
+function uab_should_skip_restore_entry($relative) {
+    $norm = ltrim(str_replace(chr(92), '/', (string) $relative), '/');
+    return $norm === '' || $norm === 'installer.php' || $norm === '.ua-backup-private' || strpos($norm, '.ua-backup-private/') === 0;
+}
+
+function uab_extract_zip_direct($zipPath, $target, $token, $start = 0, $maxItems = 0, $maxSeconds = 0.0) {
+    if (!class_exists('ZipArchive')) uab_stop('На сервері не увімкнено PHP ZipArchive.');
+    $targetReal = realpath($target);
+    if (!$targetReal || !is_dir($targetReal)) uab_stop('Не вдалося визначити папку відновлення.');
+
+    $zip = new ZipArchive();
+    $flags = ($start === 0 && defined('ZipArchive::CHECKCONS')) ? ZipArchive::CHECKCONS : 0;
+    if ($zip->open($zipPath, $flags) !== true) uab_stop('Внутрішній архів файлів пошкоджений.');
+
+    $total = $zip->numFiles;
+    if ($start === 0) {
+        for ($i = 0; $i < $total; $i++) {
+            uab_validate_zip_entry((string) $zip->getNameIndex($i), $zip, $i);
+        }
+    }
+
+    $startedAt = microtime(true);
+    $processed = 0;
+    $i = max(0, (int) $start);
+    for (; $i < $total; $i++) {
+        $rawName = (string) $zip->getNameIndex($i);
+        $name = str_replace(chr(92), '/', $rawName);
+        if (uab_should_skip_restore_entry($name)) {
+            $processed++;
+            continue;
+        }
+        $isDir = substr($name, -1) === '/';
+        $relative = trim($name, '/');
+        if ($relative === '') {
+            $processed++;
+            continue;
+        }
+        $dest = $targetReal . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
+        if ($isDir) {
+            if (!is_dir($dest) && !@mkdir($dest, 0755, true) && !is_dir($dest)) {
+                $zip->close();
+                uab_stop('Не вдалося створити папку: ' . $relative);
+            }
+        } else {
+            $parent = dirname($dest);
+            if (!is_dir($parent) && !@mkdir($parent, 0755, true) && !is_dir($parent)) {
+                $zip->close();
+                uab_stop('Не вдалося створити папку для файлу: ' . $relative);
+            }
+            if (is_file($dest) && !is_writable($dest)) {
+                @chmod($dest, 0644);
+            }
+            $stream = $zip->getStream($rawName);
+            if (!$stream) {
+                $zip->close();
+                uab_stop('Не вдалося прочитати файл з архіву: ' . $relative);
+            }
+            $out = @fopen($dest, 'wb');
+            if (!$out) {
+                fclose($stream);
+                $zip->close();
+                uab_stop('Не вдалося відновити файл: ' . $relative);
+            }
+            while (!feof($stream)) {
+                $buf = fread($stream, 65536);
+                if ($buf === false) {
+                    fclose($out);
+                    fclose($stream);
                     $zip->close();
-                    uab_stop('Резервна копія містить символічне посилання. Відновлення зупинено.');
+                    uab_stop('Помилка читання файлу з архіву: ' . $relative);
+                }
+                if ($buf !== '' && fwrite($out, $buf) === false) {
+                    fclose($out);
+                    fclose($stream);
+                    $zip->close();
+                    uab_stop('Помилка запису файлу: ' . $relative);
                 }
             }
+            fclose($out);
+            fclose($stream);
         }
-        if (!$zip->extractTo($target)) {
-            $zip->close();
-            uab_stop('Не вдалося розпакувати файли сайту.');
+        $processed++;
+        if ($processed % 25 === 0 || $i + 1 === $total) {
+            $percent = $total > 0 ? 78 + (int) floor(18 * ($i + 1) / $total) : 96;
+            uab_set_progress($token, $percent, 'Відновлення файлів: ' . ($i + 1) . ' із ' . $total, $targetReal);
         }
-        $zip->close();
-        return $target;
+        if ($maxItems > 0 && $processed >= $maxItems) {
+            $i++;
+            break;
+        }
+        if ($maxSeconds > 0.0 && (microtime(true) - $startedAt) >= $maxSeconds) {
+            $i++;
+            break;
+        }
     }
-    $legacy = $base . '/site-files';
-    if (is_dir($legacy)) return $legacy;
-    uab_stop('В архіві відсутній внутрішній архів файлів сайту.');
+    $zip->close();
+    return ['next' => $i, 'total' => $total, 'done' => $i >= $total];
 }
-function uab_copy_site_files($source, $target, $token) {
-    if (!is_dir($source)) uab_stop('В архіві відсутня папка site-files.');
+
+function uab_copy_legacy_site_files($source, $target, $token) {
     $sourceReal = realpath($source);
     $targetReal = realpath($target);
     if (!$sourceReal || !$targetReal) uab_stop('Не вдалося визначити папки відновлення.');
-    $counter = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($sourceReal, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::LEAVES_ONLY);
-    $totalFiles = 0;
-    foreach ($counter as $candidate) if ($candidate->isFile() && !$candidate->isLink()) $totalFiles++;
     $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($sourceReal, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
     $copiedFiles = 0;
     foreach ($it as $item) {
         if ($item->isLink()) continue;
-        $relative = substr($item->getPathname(), strlen($sourceReal) + 1);
-        $relative = str_replace(chr(92), '/', $relative);
+        $relative = str_replace(chr(92), '/', substr($item->getPathname(), strlen($sourceReal) + 1));
         $parts = explode('/', $relative);
         if (in_array('..', $parts, true) || $relative === '') uab_stop('Виявлено небезпечний шлях у резервній копії.');
+        if (uab_should_skip_restore_entry($relative)) continue;
         $dest = $targetReal . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $relative);
         if ($item->isDir()) {
-            if (!is_dir($dest) && !mkdir($dest, 0755, true) && !is_dir($dest)) uab_stop('Не вдалося створити папку: ' . $relative);
+            if (!is_dir($dest) && !@mkdir($dest, 0755, true) && !is_dir($dest)) uab_stop('Не вдалося створити папку: ' . $relative);
         } else {
-            if (!is_dir(dirname($dest)) && !mkdir(dirname($dest), 0755, true) && !is_dir(dirname($dest))) uab_stop('Не вдалося створити папку для файлу.');
-            if (!copy($item->getPathname(), $dest)) uab_stop('Не вдалося відновити файл: ' . $relative);
+            if (!is_dir(dirname($dest)) && !@mkdir(dirname($dest), 0755, true) && !is_dir(dirname($dest))) uab_stop('Не вдалося створити папку для файлу.');
+            if (is_file($dest) && !is_writable($dest)) @chmod($dest, 0644);
+            if (!@copy($item->getPathname(), $dest)) uab_stop('Не вдалося відновити файл: ' . $relative);
             $copiedFiles++;
-            if ($copiedFiles % 20 === 0 || $copiedFiles === $totalFiles) {
-                $percent = $totalFiles > 0 ? 80 + (int) floor(18 * $copiedFiles / $totalFiles) : 98;
-                uab_set_progress($token, $percent, 'Відновлення файлів: ' . $copiedFiles . ' із ' . $totalFiles);
+            if ($copiedFiles % 25 === 0) {
+                uab_set_progress($token, 88, 'Відновлення файлів: ' . $copiedFiles, $targetReal);
             }
         }
     }
 }
+
 function uab_update_config($file, $dbName, $dbUser, $dbPass, $dbHost, $prefix, $siteUrl) {
-    if (!is_file($file) || !is_writable($file)) uab_stop('Файл wp-config.php відсутній або недоступний для запису.');
-    $config = file_get_contents($file);
+    if (!is_file($file)) {
+        $sample = dirname($file) . '/wp-config-sample.php';
+        if (is_file($sample) && !@copy($sample, $file)) {
+            uab_stop('Файл wp-config.php відсутній і не вдалося створити його зі зразка.');
+        }
+    }
+    if (!is_file($file)) uab_stop('Файл wp-config.php відсутній.');
+    if (!is_writable($file)) @chmod($file, 0644);
+    if (!is_writable($file)) uab_stop('Файл wp-config.php недоступний для запису.');
+
+    $config = (string) file_get_contents($file);
     $map = ['DB_NAME' => $dbName, 'DB_USER' => $dbUser, 'DB_PASSWORD' => $dbPass, 'DB_HOST' => $dbHost];
     foreach ($map as $key => $value) {
-        $pattern = "/define\\s*\\(\\s*(['\\"])". preg_quote($key, '/') . "\\1\\s*,.*?\\)\\s*;/s";
+        $pattern = '/^[ \t]*define\s*\(\s*([\'"])' . preg_quote($key, '/') . '\1\s*,.*?\)\s*;/ms';
         $replacement = "define(" . var_export($key, true) . ", " . var_export($value, true) . ");";
-        $changed = preg_replace($pattern, $replacement, $config, 1, $replacements);
-        if ($replacements < 1) uab_stop('Не вдалося оновити параметр ' . $key . ' у wp-config.php.');
+        $replacements = 0;
+        $changed = preg_replace_callback($pattern, static function () use ($replacement) {
+            return $replacement;
+        }, $config, 1, $replacements);
+        if ($replacements < 1 || !is_string($changed)) {
+            $fallbackPattern = '/define\s*\(\s*([\'"])' . preg_quote($key, '/') . '\1\s*,.*?\)\s*;/s';
+            $changed = preg_replace_callback($fallbackPattern, static function () use ($replacement) {
+                return $replacement;
+            }, $config, 1, $replacements);
+            if ($replacements < 1 || !is_string($changed)) {
+                uab_stop('Не вдалося оновити параметр ' . $key . ' у wp-config.php.');
+            }
+        }
         $config = $changed;
     }
-    $prefixPattern = '/\\$table_prefix\\s*=\\s*([\'"])[^\'"]*\\1\\s*;/';
-    $config = preg_replace($prefixPattern, '$table_prefix = ' . var_export($prefix, true) . ';', $config, 1, $replacements);
+
+    $prefixPattern = '/^[ \t]*\$table_prefix\s*=\s*([\'"])[^\'"]*\1\s*;/m';
+    $prefixReplacement = '$table_prefix = ' . var_export($prefix, true) . ';';
+    $replacements = 0;
+    $config = preg_replace_callback($prefixPattern, static function () use ($prefixReplacement) {
+        return $prefixReplacement;
+    }, $config, 1, $replacements);
     if ($replacements < 1) uab_stop('Не вдалося оновити префікс таблиць у wp-config.php.');
 
-    // Явні адреси в wp-config.php мають відповідати новій адресі відновленого сайту.
+    $normalizedUrl = rtrim((string) $siteUrl, '/');
     foreach (['WP_HOME', 'WP_SITEURL'] as $constant) {
-        $pattern = "/^[ \\t]*define\\s*\\(\\s*(['\\"])". preg_quote($constant, '/') . "['\\"]\\s*,\\s*(['\\"]).*?\\2\\s*\\)\\s*;/mi";
-        $replacement = "define(" . var_export($constant, true) . ", " . var_export(rtrim($siteUrl, '/'), true) . ");";
-        $config = preg_replace($pattern, $replacement, $config, 1);
+        $pattern = '/^[ \t]*define\s*\(\s*([\'"])' . preg_quote($constant, '/') . '\1\s*,[^;\r\n]*\)\s*;/mi';
+        $replacement = "define(" . var_export($constant, true) . ", " . var_export($normalizedUrl, true) . ");";
+        $config = preg_replace_callback($pattern, static function () use ($replacement) {
+            return $replacement;
+        }, $config, 1);
     }
 
-    // На HTTP-адресі локального сервера адміністрування не повинно примусово переходити на HTTPS.
+    $cookiePattern = '/^[ \t]*define\s*\(\s*([\'"])COOKIE_DOMAIN\1\s*,[^;\r\n]*\)\s*;/mi';
+    $config = preg_replace_callback($cookiePattern, static function () {
+        return "define('COOKIE_DOMAIN', '');";
+    }, $config, 1);
+
     if (strtolower((string) parse_url($siteUrl, PHP_URL_SCHEME)) === 'http') {
-        $forceSslPattern = "/^[ \\t]*define\\s*\\(\\s*(['\\"])FORCE_SSL_ADMIN['\\"]\\s*,\\s*(?:true|1)['\\"]?\\s*\\)\\s*;/mi";
-        $config = preg_replace($forceSslPattern, "define('FORCE_SSL_ADMIN', false);", $config, 1);
+        foreach (['FORCE_SSL_ADMIN', 'FORCE_SSL_LOGIN'] as $sslConst) {
+            $forceSslPattern = '/^[ \t]*define\s*\(\s*([\'"])' . preg_quote($sslConst, '/') . '\1\s*,\s*[\'"]?(?:true|1)[\'"]?\s*\)\s*;/mi';
+            $config = preg_replace_callback($forceSslPattern, static function () use ($sslConst) {
+                return "define('" . $sslConst . "', false);";
+            }, $config, 1);
+        }
     }
 
     $tmp = $file . '.uab-tmp';
-    if (file_put_contents($tmp, $config, LOCK_EX) === false || !rename($tmp, $file)) { @unlink($tmp); uab_stop('Не вдалося безпечно зберегти wp-config.php.'); }
+    if (file_put_contents($tmp, $config, LOCK_EX) === false || !rename($tmp, $file)) {
+        @unlink($tmp);
+        uab_stop('Не вдалося безпечно зберегти wp-config.php.');
+    }
 }
-function uab_disable_https_redirect_for_http($base, $siteUrl) {
-    if (strtolower((string) parse_url($siteUrl, PHP_URL_SCHEME)) !== 'http') return;
+
+function uab_update_htaccess($base, $siteUrl) {
     $file = $base . '/.htaccess';
-    if (!is_file($file) || !is_writable($file)) return;
+    if (!is_file($file)) return;
+    if (!is_writable($file)) @chmod($file, 0644);
+    if (!is_writable($file)) return;
     $rules = file_get_contents($file);
     if (!is_string($rules) || $rules === '') return;
 
-    // Видаляємо лише правила, які явно перенаправляють HTTP на HTTPS; решта правил WordPress зберігається.
-    $rules = preg_replace(
-        '/^[ \\t]*RewriteCond[^\\r\\n]*(?:%\\{HTTPS\\}|%\\{HTTP:X-Forwarded-Proto\\})[^\\r\\n]*(?:\\r?\\n[ \\t]*RewriteCond[^\\r\\n]*)*\\r?\\n[ \\t]*RewriteRule[^\\r\\n]*https:\\/\\/[^\\r\\n]*(?:\\r?\\n)?/im',
-        '',
-        $rules
-    );
-    $rules = preg_replace('/^[ \\t]*RewriteRule[^\\r\\n]*https:\\/\\/[^\\r\\n]*(?:\\r?\\n)?/im', '', $rules);
-    $rules = preg_replace('/^[ \\t]*Redirect(?:Permanent|Temp|Match)?[ \\t]+(?:30[1278][ \\t]+)?[^\\r\\n]*https:\\/\\/[^\\r\\n]*(?:\\r?\\n)?/im', '', $rules);
+    if (strtolower((string) parse_url($siteUrl, PHP_URL_SCHEME)) === 'http') {
+        $rules = preg_replace(
+            '/^[ \t]*RewriteCond[^\r\n]*(?:%\{HTTPS\}|%\{HTTP:X-Forwarded-Proto\})[^\r\n]*(?:\r?\n[ \t]*RewriteCond[^\r\n]*)*\r?\n[ \t]*RewriteRule[^\r\n]*https:\/\/[^\r\n]*(?:\r?\n)?/im',
+            '',
+            $rules
+        );
+        $rules = preg_replace('/^[ \t]*RewriteRule[^\r\n]*https:\/\/[^\r\n]*(?:\r?\n)?/im', '', $rules);
+        $rules = preg_replace('/^[ \t]*Redirect(?:Permanent|Temp|Match)?[ \t]+(?:30[1278][ \t]+)?[^\r\n]*https:\/\/[^\r\n]*(?:\r?\n)?/im', '', $rules);
+    }
+
+    $path = (string) parse_url($siteUrl, PHP_URL_PATH);
+    $rewriteBase = '/' . trim($path, '/');
+    if ($rewriteBase !== '/') $rewriteBase .= '/';
+
+    $rules = preg_replace_callback('/(# BEGIN WordPress\b.*?# END WordPress)/is', static function ($m) use ($rewriteBase) {
+        $block = preg_replace('/^([ \t]*RewriteBase[ \t]+)[^\r\n]+/im', '$1' . $rewriteBase, $m[1]);
+        $block = preg_replace('/^([ \t]*RewriteRule[ \t]+\.[ \t]+)[^\r\n]*index\.php([ \t]+\[L\])/im', '$1' . $rewriteBase . 'index.php$2', $block);
+        return $block;
+    }, $rules);
 
     $tmp = $file . '.uab-tmp';
     if (file_put_contents($tmp, $rules, LOCK_EX) !== false) {
@@ -280,6 +690,50 @@ function uab_disable_https_redirect_for_http($base, $siteUrl) {
         @unlink($tmp);
     }
 }
+
+function uab_wp_hash_password($password) {
+    $itoa64 = './0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz';
+    $random = random_bytes(6);
+    $countLog2 = 8;
+    $setting = '$P$' . $itoa64[min($countLog2 + 5, 30)];
+    $output = '';
+    $i = 0;
+    do {
+        $value = ord($random[$i++]);
+        $output .= $itoa64[$value & 0x3f];
+        if ($i < 6) $value |= ord($random[$i]) << 8;
+        $output .= $itoa64[($value >> 6) & 0x3f];
+        if ($i++ >= 6) break;
+        if ($i < 6) $value |= ord($random[$i]) << 16;
+        $output .= $itoa64[($value >> 12) & 0x3f];
+        if ($i++ >= 6) break;
+        $output .= $itoa64[($value >> 18) & 0x3f];
+    } while ($i < 6);
+    $setting .= $output;
+
+    $count = 1 << $countLog2;
+    $salt = substr($setting, 4, 8);
+    $hash = md5($salt . $password, true);
+    do {
+        $hash = md5($hash . $password, true);
+    } while (--$count);
+
+    $encoded = $setting;
+    $i = 0;
+    do {
+        $value = ord($hash[$i++]);
+        $encoded .= $itoa64[$value & 0x3f];
+        if ($i < 16) $value |= ord($hash[$i]) << 8;
+        $encoded .= $itoa64[($value >> 6) & 0x3f];
+        if ($i++ >= 16) break;
+        if ($i < 16) $value |= ord($hash[$i]) << 16;
+        $encoded .= $itoa64[($value >> 12) & 0x3f];
+        if ($i++ >= 16) break;
+        $encoded .= $itoa64[($value >> 18) & 0x3f];
+    } while ($i < 16);
+    return $encoded;
+}
+
 function uab_admins($mysqli, $prefix) {
     $users = uab_ident($prefix . 'users');
     $meta = uab_ident($prefix . 'usermeta');
@@ -292,74 +746,194 @@ function uab_admins($mysqli, $prefix) {
     $result->free();
     return $items;
 }
+
 function uab_cleanup($base, $token) {
-    foreach (['installer.php', 'database.sql', 'ua-backup.json', 'site-files.zip'] as $name) if (is_file($base . '/' . $name)) @unlink($base . '/' . $name);
-    $dir = $base . '/site-files';
-    if (is_dir($dir)) {
-        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
-        foreach ($it as $item) { if ($item->isDir() && !$item->isLink()) @rmdir($item->getPathname()); else @unlink($item->getPathname()); }
-        @rmdir($dir);
+    $pFile = uab_progress_file($token, $base);
+    if (is_file($pFile)) @unlink($pFile);
+    foreach (['installer.php', 'database.sql', 'ua-backup.json', 'site-files.zip'] as $name) {
+        if (is_file($base . '/' . $name)) @unlink($base . '/' . $name);
     }
+    $parts = @glob($base . '/site-files-*.zip') ?: [];
+    foreach ($parts as $p) if (is_file($p)) @unlink($p);
+    uab_remove_tree($base . '/site-files');
     uab_remove_tree($base . '/.ua-backup-private');
     uab_remove_tree(sys_get_temp_dir() . '/uab-files-' . hash('sha256', $token));
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    try {
-        $token = (string) ($_POST['installer_token'] ?? '');
-        if (!$tokenHash || $installerToken === '' || !hash_equals($tokenHash, hash('sha256', $token)) || !hash_equals($tokenHash, hash('sha256', $installerToken))) uab_stop('Не вдалося автоматично перевірити службові дані архіву. Переконайтеся, що розпаковано повний ZIP UA Backup.');
-        $tokenOk = true;
-        $action = (string) ($_POST['uab_action'] ?? '');
-        if ($action === 'test' || $action === 'import') {
+    $action = (string) ($_POST['uab_action'] ?? '');
+    if ($action === 'import_chunk') {
+        header('Content-Type: application/json; charset=utf-8');
+        try {
+            $token = (string) ($_POST['installer_token'] ?? '');
+            if (!$tokenHash || $installerToken === '' || !hash_equals($tokenHash, hash('sha256', $token)) || !hash_equals($tokenHash, hash('sha256', $installerToken))) {
+                uab_stop('Невірний ключ інсталятора.');
+            }
+            $prevDb = $_SESSION['uab_db'] ?? null;
+            $postedPass = (string) ($_POST['db_pass'] ?? '');
             $db = [
                 'host' => trim((string) ($_POST['db_host'] ?? 'localhost')),
                 'name' => trim((string) ($_POST['db_name'] ?? '')),
                 'user' => trim((string) ($_POST['db_user'] ?? '')),
-                'pass' => (string) ($_POST['db_pass'] ?? ''),
+                'pass' => $postedPass,
                 'prefix' => trim((string) ($_POST['db_prefix'] ?? ($manifest['table_prefix'] ?? 'wp_'))),
                 'url' => rtrim(trim((string) ($_POST['site_url'] ?? '')), '/'),
             ];
+            if ($postedPass === '' && is_array($prevDb)
+                && ($prevDb['host'] ?? '') === $db['host']
+                && ($prevDb['name'] ?? '') === $db['name']
+                && ($prevDb['user'] ?? '') === $db['user']
+                && ($prevDb['pass'] ?? '') !== '') {
+                $db['pass'] = (string) $prevDb['pass'];
+            }
+            if (!is_file($databaseFile)) uab_stop('Не знайдено файл бази даних. Спочатку розпакуйте повний ZIP-архів.');
+            session_write_close();
+            $mysqli = uab_mysqli_connect($db['host'], $db['user'], $db['pass'], $db['name']);
+            $offset = max(0, (int) ($_POST['offset'] ?? 0));
+            if ($offset === 0) {
+                $tables = $mysqli->query('SHOW TABLES');
+                if ($tables && $tables->num_rows > 0) {
+                    $mysqli->close();
+                    uab_stop('База даних не порожня. Зупинено, щоб не перезаписати чужі таблиці.');
+                }
+            }
+            $res = uab_import_sql_step($mysqli, $databaseFile, $token, $offset, 2.5, $base);
+            $mysqli->close();
+            $pct = $res['done'] ? 74 : $res['percent'];
+            echo json_encode([
+                'ok' => true,
+                'next_offset' => $res['next_offset'],
+                'file_size' => $res['file_size'],
+                'done' => $res['done'],
+                'percent' => $pct,
+                'message' => $res['done']
+                    ? 'Базу даних імпортовано'
+                    : ('Імпорт бази даних: ' . (int) floor(100 * $res['next_offset'] / max(1, $res['file_size'])) . '%'),
+            ]);
+            exit;
+        } catch (Throwable $e) {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'message' => $e->getMessage()]);
+            exit;
+        }
+    }
+    if ($action === 'extract_chunk') {
+        header('Content-Type: application/json; charset=utf-8');
+        try {
+            $token = (string) ($_POST['installer_token'] ?? '');
+            if (!$tokenHash || $installerToken === '' || !hash_equals($tokenHash, hash('sha256', $token)) || !hash_equals($tokenHash, hash('sha256', $installerToken))) {
+                uab_stop('Невірний ключ інсталятора.');
+            }
+            $db = $_SESSION['uab_db'] ?? null;
+            if (!is_array($db) || ($_SESSION['uab_stage'] ?? '') !== 'admins') {
+                uab_stop('Сесію відновлення втрачено.');
+            }
+            session_write_close();
+            $archives = uab_find_file_archives($base, $manifest);
+            if (!$archives) {
+                if (is_dir($base . '/site-files')) {
+                    uab_copy_legacy_site_files($base . '/site-files', $base, $token);
+                    echo json_encode(['ok' => true, 'part' => 0, 'next' => 1, 'total' => 1, 'done' => true, 'percent' => 96, 'message' => 'Файли скопійовано']);
+                    exit;
+                }
+                uab_stop('В архіві відсутній внутрішній архів файлів сайту.');
+            }
+            $partIdx = max(0, (int) ($_POST['part'] ?? 0));
+            $offset = max(0, (int) ($_POST['offset'] ?? 0));
+            $totalParts = count($archives);
+            if ($partIdx >= $totalParts) {
+                echo json_encode(['ok' => true, 'part' => $partIdx, 'next' => 0, 'total' => 0, 'done' => true, 'percent' => 96, 'message' => 'Файли відновлено']);
+                exit;
+            }
+            $res = uab_extract_zip_direct($archives[$partIdx], $base, $token, $offset, 350, 2.5);
+            $partDone = $res['done'];
+            $nextPart = $partDone ? ($partIdx + 1) : $partIdx;
+            $nextOffset = $partDone ? 0 : $res['next'];
+            $allDone = $partDone && ($nextPart >= $totalParts);
+            $partFrac = $res['total'] > 0 ? ($res['next'] / $res['total']) : 1.0;
+            $overallFrac = min(1.0, ($partIdx + $partFrac) / max(1, $totalParts));
+            $percent = 78 + (int) floor(18 * $overallFrac);
+            echo json_encode([
+                'ok' => true,
+                'part' => $nextPart,
+                'next' => $nextOffset,
+                'total' => $res['total'],
+                'done' => $allDone,
+                'percent' => $percent,
+                'message' => 'Відновлення файлів (частина ' . ($partIdx + 1) . '/' . $totalParts . ': ' . $res['next'] . ' із ' . $res['total'] . ')',
+            ]);
+            exit;
+        } catch (Throwable $e) {
+            http_response_code(500);
+            echo json_encode(['ok' => false, 'message' => $e->getMessage()]);
+            exit;
+        }
+    }
+
+    try {
+        $token = (string) ($_POST['installer_token'] ?? '');
+        if (!$tokenHash || $installerToken === '' || !hash_equals($tokenHash, hash('sha256', $token)) || !hash_equals($tokenHash, hash('sha256', $installerToken))) {
+            uab_stop('Не вдалося автоматично перевірити службові дані архіву. Переконайтеся, що розпаковано повний ZIP UA Backup.');
+        }
+        $tokenOk = true;
+        if ($action === 'test' || $action === 'import') {
+            $prevDb = $_SESSION['uab_db'] ?? null;
+            $postedPass = (string) ($_POST['db_pass'] ?? '');
+            $db = [
+                'host' => trim((string) ($_POST['db_host'] ?? 'localhost')),
+                'name' => trim((string) ($_POST['db_name'] ?? '')),
+                'user' => trim((string) ($_POST['db_user'] ?? '')),
+                'pass' => $postedPass,
+                'prefix' => trim((string) ($_POST['db_prefix'] ?? ($manifest['table_prefix'] ?? 'wp_'))),
+                'url' => rtrim(trim((string) ($_POST['site_url'] ?? '')), '/'),
+            ];
+            if ($action === 'import' && $postedPass === '' && is_array($prevDb)
+                && ($prevDb['host'] ?? '') === $db['host']
+                && ($prevDb['name'] ?? '') === $db['name']
+                && ($prevDb['user'] ?? '') === $db['user']
+                && ($prevDb['pass'] ?? '') !== '') {
+                $db['pass'] = (string) $prevDb['pass'];
+            }
             if ($db['host'] === '' || $db['name'] === '' || $db['user'] === '' || $db['url'] === '') uab_stop('Неправильно вказані дані або не всі поля заповнені.');
             uab_ident($db['prefix']);
             if (!filter_var($db['url'], FILTER_VALIDATE_URL) || !preg_match('#^https?://#i', $db['url'])) uab_stop('Вкажіть коректну адресу сайту з http:// або https://.');
-            $mysqli = @new mysqli($db['host'], $db['user'], $db['pass'], $db['name']);
-            if ($mysqli->connect_errno) uab_stop('Помилка підключення до БД: ' . $mysqli->connect_error);
-            $mysqli->set_charset('utf8mb4');
+
+            $mysqli = uab_mysqli_connect($db['host'], $db['user'], $db['pass'], $db['name']);
             if ($action === 'test') {
                 $tables = $mysqli->query('SHOW TABLES');
                 if ($tables && $tables->num_rows > 0) uab_stop('У вибраній базі вже є таблиці. Для безпечного відновлення використайте порожню базу даних.');
-                // Не зберігаємо пароль після перевірки: поле на наступному кроці має бути порожнім.
-                $sessionDb = $db;
-                $sessionDb['pass'] = '';
-                $_SESSION['uab_db'] = $sessionDb;
+                $_SESSION['uab_db'] = $db;
                 $_SESSION['uab_stage'] = 'tested';
                 $stage = 'tested';
                 $message = 'Підключення успішне. База даних порожня та готова до відновлення.';
             } else {
-                if (!is_file($databaseFile)) uab_stop('Не знайдено файл бази даних. Спочатку розпакуйте повний ZIP-архів.');
-                $tables = $mysqli->query('SHOW TABLES');
-                if ($tables && $tables->num_rows > 0) uab_stop('База даних не порожня. Зупинено, щоб не перезаписати чужі таблиці.');
-                try {
-                    session_write_close();
-                uab_import_sql($mysqli, $databaseFile, $token);
-                } catch (Throwable $importError) {
-                    $cleanupPrefixes = array_unique([(string) ($manifest['table_prefix'] ?? 'wp_'), $db['prefix']]);
-                    $existing = $mysqli->query('SHOW TABLES');
-                    if ($existing) {
-                        while ($tableRow = $existing->fetch_array(MYSQLI_NUM)) {
-                            $tableName = (string) $tableRow[0];
-                            foreach ($cleanupPrefixes as $cleanupPrefix) {
-                                if ($cleanupPrefix !== '' && strpos($tableName, $cleanupPrefix) === 0) {
-                                    $mysqli->query('DROP TABLE IF EXISTS ' . uab_ident($tableName));
-                                    break;
+                if ((string) ($_POST['uab_db_imported'] ?? '') !== '1') {
+                    if (!is_file($databaseFile)) uab_stop('Не знайдено файл бази даних. Спочатку розпакуйте повний ZIP-архів.');
+                    $tables = $mysqli->query('SHOW TABLES');
+                    if ($tables && $tables->num_rows > 0) uab_stop('База даних не порожня. Зупинено, щоб не перезаписати чужі таблиці.');
+                    try {
+                        session_write_close();
+                        uab_import_sql($mysqli, $databaseFile, $token, $base);
+                    } catch (Throwable $importError) {
+                        $cleanupPrefixes = array_unique([(string) ($manifest['table_prefix'] ?? 'wp_'), $db['prefix']]);
+                        $existing = $mysqli->query('SHOW TABLES');
+                        if ($existing) {
+                            while ($tableRow = $existing->fetch_array(MYSQLI_NUM)) {
+                                $tableName = (string) $tableRow[0];
+                                foreach ($cleanupPrefixes as $cleanupPrefix) {
+                                    if ($cleanupPrefix !== '' && strpos($tableName, $cleanupPrefix) === 0) {
+                                        $mysqli->query('DROP TABLE IF EXISTS ' . uab_ident($tableName));
+                                        break;
+                                    }
                                 }
                             }
                         }
+                        throw $importError;
                     }
-                    throw $importError;
                 }
                 $oldPrefix = (string) ($manifest['table_prefix'] ?? 'wp_');
                 if ($oldPrefix !== $db['prefix']) {
+                    @$mysqli->query('SET FOREIGN_KEY_CHECKS=0');
                     $res = $mysqli->query('SHOW TABLES');
                     $renames = [];
                     while ($row = $res->fetch_array(MYSQLI_NUM)) {
@@ -380,10 +954,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     $oldRoles = $mysqli->real_escape_string($oldPrefix . 'user_roles');
                     $newRoles = $mysqli->real_escape_string($db['prefix'] . 'user_roles');
                     if (!$mysqli->query("UPDATE " . $optionsTable . " SET option_name='" . $newRoles . "' WHERE option_name='" . $oldRoles . "'")) uab_stop('Не вдалося оновити налаштування ролей: ' . $mysqli->error);
+                    @$mysqli->query('SET FOREIGN_KEY_CHECKS=1');
                 }
-                session_start();
-                // Пароль потрібен далі для повторного підключення та запису wp-config.php.
-                // Він зберігається лише в сесії сервера і ніколи не повертається у HTML-поле.
+                if (session_status() !== PHP_SESSION_ACTIVE) @session_start();
                 $_SESSION['uab_db'] = $db;
                 $_SESSION['uab_stage'] = 'admins';
                 $stage = 'admins';
@@ -393,23 +966,53 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         } elseif ($action === 'finish') {
             $db = $_SESSION['uab_db'] ?? null;
             if (!is_array($db) || ($_SESSION['uab_stage'] ?? '') !== 'admins') uab_stop('Сесію відновлення втрачено. Почніть встановлення знову.');
-            $mysqli = @new mysqli($db['host'], $db['user'], $db['pass'], $db['name']);
-            if ($mysqli->connect_errno) uab_stop('Не вдалося повторно підключитися до бази даних: ' . $mysqli->connect_error);
-            $mysqli->set_charset('utf8mb4');
+            session_write_close();
+
+            $mysqli = uab_mysqli_connect($db['host'], $db['user'], $db['pass'], $db['name']);
             $admins = uab_admins($mysqli, $db['prefix']);
             $selected = (int) ($_POST['admin_id'] ?? 0);
             $newLogin = preg_replace('/[^a-zA-Z0-9_.@-]/', '', trim((string) ($_POST['new_admin_login'] ?? '')));
             $newPass = (string) ($_POST['new_admin_pass'] ?? '');
             $createNewAdmin = !$admins || (string) ($_POST['create_new_admin'] ?? '') === '1';
+            $newPassForOld = (string) ($_POST['existing_admin_pass'] ?? '');
+
             if ($createNewAdmin) {
                 if ($newLogin === '' || strlen($newPass) < 8) uab_stop('Для створення нового адміністратора вкажіть логін і пароль не коротший за 8 символів.');
                 $users = uab_ident($db['prefix'] . 'users');
-                $meta = uab_ident($db['prefix'] . 'usermeta');
                 $loginEsc = $mysqli->real_escape_string($newLogin);
                 $exists = $mysqli->query("SELECT ID FROM " . $users . " WHERE user_login='" . $loginEsc . "' LIMIT 1");
                 if ($exists && $exists->num_rows) uab_stop('Такий логін уже існує. Виберіть іншого.');
+            } else {
+                $valid = false;
+                foreach ($admins as $admin) if ((int) $admin['ID'] === $selected) $valid = true;
+                if (!$valid) uab_stop('Виберіть адміністратора зі списку або створіть нового.');
+                if ($newPassForOld !== '' && strlen($newPassForOld) < 8) uab_stop('Новий пароль має містити щонайменше 8 символів.');
+            }
+
+            if ((string) ($_POST['uab_files_extracted'] ?? '') !== '1') {
+                uab_set_progress($token, 78, 'Розпакування файлів сайту', $base);
+                $archives = uab_find_file_archives($base, $manifest);
+                if ($archives) {
+                    foreach ($archives as $archivePath) {
+                        uab_extract_zip_direct($archivePath, $base, $token, 0, 0, 0.0);
+                    }
+                } elseif (is_dir($base . '/site-files')) {
+                    uab_copy_legacy_site_files($base . '/site-files', $base, $token);
+                } else {
+                    uab_stop('В архіві відсутній внутрішній архів файлів сайту.');
+                }
+            }
+
+            uab_set_progress($token, 97, 'Оновлення конфігурації WordPress', $base);
+            uab_update_config($base . '/wp-config.php', $db['name'], $db['user'], $db['pass'], $db['host'], $db['prefix'], $db['url']);
+            uab_update_htaccess($base, $db['url']);
+
+            uab_set_progress($token, 98, 'Оновлення адрес та адміністратора', $base);
+            if ($createNewAdmin) {
+                $users = uab_ident($db['prefix'] . 'users');
+                $meta = uab_ident($db['prefix'] . 'usermeta');
                 $email = 'admin-' . substr(hash('sha256', $newLogin), 0, 12) . '@example.invalid';
-                $hash = password_hash($newPass, PASSWORD_BCRYPT);
+                $hash = uab_wp_hash_password($newPass);
                 $stmt = $mysqli->prepare("INSERT INTO " . $users . " (user_login,user_pass,user_nicename,user_email,user_registered,display_name) VALUES (?,?,?,?,NOW(),?)");
                 $nice = $newLogin; $display = $newLogin;
                 $stmt->bind_param('sssss', $newLogin, $hash, $nice, $email, $display);
@@ -421,34 +1024,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $stmt->bind_param('ississ', $newId, $capKey, $capValue, $newId, $levelKey, $levelValue);
                 if (!$stmt->execute()) uab_stop('Не вдалося призначити права адміністратора: ' . $stmt->error);
                 $stmt->close();
-            } else {
-                $valid = false;
-                foreach ($admins as $admin) if ((int) $admin['ID'] === $selected) $valid = true;
-                if (!$valid) uab_stop('Виберіть адміністратора зі списку або створіть нового.');
-                $newPassForOld = (string) ($_POST['existing_admin_pass'] ?? '');
-                if ($newPassForOld !== '') {
-                    if (strlen($newPassForOld) < 8) uab_stop('Новий пароль має містити щонайменше 8 символів.');
-                    $users = uab_ident($db['prefix'] . 'users');
-                    $hash = password_hash($newPassForOld, PASSWORD_BCRYPT);
-                    $stmt = $mysqli->prepare("UPDATE " . $users . " SET user_pass=? WHERE ID=?");
-                    $stmt->bind_param('si', $hash, $selected);
-                    if (!$stmt->execute()) uab_stop('Не вдалося змінити пароль адміністратора.');
-                    $stmt->close();
-                }
+            } elseif ($newPassForOld !== '') {
+                $users = uab_ident($db['prefix'] . 'users');
+                $hash = uab_wp_hash_password($newPassForOld);
+                $stmt = $mysqli->prepare("UPDATE " . $users . " SET user_pass=? WHERE ID=?");
+                $stmt->bind_param('si', $hash, $selected);
+                if (!$stmt->execute()) uab_stop('Не вдалося змінити пароль адміністратора.');
+                $stmt->close();
             }
-            uab_rewrite_urls($mysqli, $db['prefix'], rtrim((string) ($manifest['home_url'] ?? $manifest['site_url'] ?? ''), '/'), $db['url']);
+
+            uab_rewrite_urls(
+                $mysqli,
+                $db['prefix'],
+                [(string) ($manifest['home_url'] ?? ''), (string) ($manifest['site_url'] ?? '')],
+                $db['url']
+            );
             $mysqli->close();
-            uab_set_progress($token, 79, 'Підготовка файлів сайту');
-            $restoreFiles = uab_prepare_site_files($base, $token);
-            uab_copy_site_files($restoreFiles, $base, $token);
-            uab_set_progress($token, 99, 'Оновлення конфігурації WordPress');
-            uab_update_config($base . '/wp-config.php', $db['name'], $db['user'], $db['pass'], $db['host'], $db['prefix'], $db['url']);
-            uab_disable_https_redirect_for_http($base, $db['url']);
-            if (session_status() !== PHP_SESSION_ACTIVE) session_start();
+
+            if (session_status() !== PHP_SESSION_ACTIVE) @session_start();
             unset($_SESSION['uab_db'], $_SESSION['uab_stage']);
             $_SESSION['uab_done_url'] = $db['url'];
+            uab_set_progress($token, 100, 'Відновлення завершено успішно', $base);
             uab_cleanup($base, $token);
-            uab_set_progress($token, 100, 'Відновлення завершено успішно');
             $stage = 'done';
             $message = 'Готово! Сайт відновлено. Службові файли інсталятора очищено.';
         } else {
@@ -457,22 +1054,32 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } catch (Throwable $e) {
         $error = $e->getMessage();
         if (!empty($token)) {
-            uab_set_progress($token, 0, 'Помилка: ' . $error);
-            uab_remove_tree(sys_get_temp_dir() . '/uab-files-' . hash('sha256', $token));
+            uab_set_progress($token, 0, 'Помилка: ' . $error, $base);
         }
         if (session_status() !== PHP_SESSION_ACTIVE) @session_start();
+        $stage = isset($_SESSION['uab_stage']) ? (string) $_SESSION['uab_stage'] : $stage;
     }
 }
 
+$detectedUrl = uab_detect_site_url();
 $dbForm = $_SESSION['uab_db'] ?? [
     'host' => 'localhost', 'name' => '', 'user' => 'root', 'pass' => '',
-    'prefix' => (string) ($manifest['table_prefix'] ?? 'wp_'), 'url' => '',
+    'prefix' => (string) ($manifest['table_prefix'] ?? 'wp_'), 'url' => $detectedUrl,
 ];
+if (empty($dbForm['url']) && $detectedUrl !== '') {
+    $dbForm['url'] = $detectedUrl;
+}
+$hasSavedPass = is_array($_SESSION['uab_db'] ?? null) && ((string) ($_SESSION['uab_db']['pass'] ?? '')) !== '';
 $adminList = [];
 if ($stage === 'admins' && isset($_SESSION['uab_db'])) {
     $d = $_SESSION['uab_db'];
-    $m = @new mysqli($d['host'], $d['user'], $d['pass'], $d['name']);
-    if (!$m->connect_errno) { $m->set_charset('utf8mb4'); try { $adminList = uab_admins($m, $d['prefix']); } catch (Throwable $e) { $error = $e->getMessage(); } $m->close(); }
+    try {
+        $m = uab_mysqli_connect($d['host'], $d['user'], $d['pass'], $d['name']);
+        $adminList = uab_admins($m, $d['prefix']);
+        $m->close();
+    } catch (Throwable $e) {
+        $error = $e->getMessage();
+    }
 }
 ?><!doctype html>
 <html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>UA Backup — встановлення</title>
@@ -489,8 +1096,8 @@ if ($stage === 'admins' && isset($_SESSION['uab_db'])) {
 <form method="post">
 <input type="hidden" name="installer_token" value="<?php echo uab_h($installerToken); ?>">
 <?php if ($stage !== 'admins'): ?>
-<h2>Підключення до бази даних</h2><p class="hint">Спочатку перевіряється підключення. Відновлення дозволене лише в порожню базу даних, щоб не пошкодити наявний сайт.</p>
-<div class="grid"><div><label>Хост БД</label><input name="db_host" value="<?php echo uab_h($dbForm['host']); ?>" required></div><div><label>Назва БД</label><input name="db_name" value="<?php echo uab_h($dbForm['name']); ?>" required></div><div><label>Користувач БД</label><input name="db_user" value="<?php echo uab_h($dbForm['user']); ?>" required></div><div><label>Пароль БД</label><input type="password" name="db_pass" value="" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div><div><label>Префікс таблиць</label><input name="db_prefix" value="<?php echo uab_h($dbForm['prefix']); ?>" required></div><div><label>Нова адреса сайту</label><input name="site_url" value="<?php echo uab_h($dbForm['url']); ?>" placeholder="https://example.com" required></div></div>
+<h2>Підключення до бази даних</h2><p class="hint">Спочатку перевіряється підключення. Відновлення дозволене лише в порожню базу даних, щоб не пошкодити наявний сайт. Підтримуються як домени хостингу, так і <code>localhost</code> / <code>127.0.0.1</code> із нестандартним портом (напр. <code>localhost:8889</code>).</p>
+<div class="grid"><div><label>Хост БД</label><input name="db_host" value="<?php echo uab_h($dbForm['host']); ?>" placeholder="localhost або localhost:3306" required></div><div><label>Назва БД</label><input name="db_name" value="<?php echo uab_h($dbForm['name']); ?>" required></div><div><label>Користувач БД</label><input name="db_user" value="<?php echo uab_h($dbForm['user']); ?>" required></div><div><label>Пароль БД</label><input type="password" name="db_pass" value="" placeholder="<?php echo $stage === 'tested' && $hasSavedPass ? 'Збережено після перевірки (необов’язково)' : ''; ?>" autocomplete="new-password" autocapitalize="off" spellcheck="false"></div><div><label>Префікс таблиць</label><input name="db_prefix" value="<?php echo uab_h($dbForm['prefix']); ?>" required></div><div><label>Нова адреса сайту</label><input name="site_url" value="<?php echo uab_h($dbForm['url']); ?>" placeholder="https://example.com або http://localhost/site" required></div></div>
 <button class="button" name="uab_action" value="test">Перевірити підключення</button>
 <?php if ($stage === 'tested'): ?><button class="button" name="uab_action" value="import" onclick="return confirm('Почати відновлення бази даних?')">Відновити базу даних</button><?php endif; ?>
 <?php else: ?>
@@ -552,32 +1159,67 @@ if ($stage === 'admins' && isset($_SESSION['uab_db'])) {
   const bar=document.getElementById('uab-restore-bar');
   const label=document.getElementById('uab-restore-label');
   panel.style.display='block';
-  let running=true;
-  const poll=(async function(){
-   while(running){
-    try{
-     const response=await fetch('?uab_progress=1&token='+encodeURIComponent(token),{cache:'no-store'});
-     const data=await response.json();
-     bar.style.width=(data.percent||0)+'%';
-     label.textContent=(data.percent||0)+'% — '+(data.message||'');
-    }catch(e){}
-    await new Promise(resolve=>setTimeout(resolve,500));
-   }
-  })();
+  const buttons=form.querySelectorAll('button[type="submit"], button:not([type])');
+  buttons.forEach(b=>{b.disabled=true;});
+
   try{
    const payload=new FormData(form);
-   // FormData(form) не додає кнопку submit, тому сервер не отримував uab_action
-   // і помилково показував «Невідома дія інсталятора».
    if(event.submitter && event.submitter.name){
     payload.set(event.submitter.name,event.submitter.value);
    }
+   if(action==='import'){
+    let offset=0;
+    let done=false;
+    while(!done){
+     const sqlBody=new FormData(form);
+     sqlBody.set('uab_action','import_chunk');
+     sqlBody.set('offset',String(offset));
+     const sqlRes=await fetch(location.href,{method:'POST',body:sqlBody});
+     const sqlData=await sqlRes.json();
+     if(!sqlRes.ok||!sqlData.ok){
+      throw new Error((sqlData&&sqlData.message)?sqlData.message:'Помилка імпорту бази даних.');
+     }
+     bar.style.width=(sqlData.percent||10)+'%';
+     label.textContent=(sqlData.percent||10)+'% — '+(sqlData.message||'Імпорт бази даних...');
+     offset=sqlData.next_offset||0;
+     done=Boolean(sqlData.done);
+    }
+    payload.set('uab_db_imported','1');
+    bar.style.width='75%';
+    label.textContent='75% — Завершення імпорту бази даних...';
+   }
+   if(action==='finish'){
+    let part=0;
+    let offset=0;
+    let done=false;
+    while(!done){
+     const chunkBody=new URLSearchParams({
+      uab_action:'extract_chunk',
+      installer_token:token,
+      part:String(part),
+      offset:String(offset)
+     });
+     const chunkRes=await fetch(location.href,{method:'POST',body:chunkBody});
+     const chunkData=await chunkRes.json();
+     if(!chunkRes.ok||!chunkData.ok){
+      throw new Error((chunkData&&chunkData.message)?chunkData.message:'Помилка розпакування файлів.');
+     }
+     bar.style.width=(chunkData.percent||80)+'%';
+     label.textContent=(chunkData.percent||80)+'% — '+(chunkData.message||'Розпакування файлів...');
+     part=chunkData.part||0;
+     offset=chunkData.next||0;
+     done=Boolean(chunkData.done);
+    }
+    payload.set('uab_files_extracted','1');
+    bar.style.width='97%';
+    label.textContent='97% — Завершення налаштування WordPress...';
+   }
    const response=await fetch(location.href,{method:'POST',body:payload});
    const html=await response.text();
-   running=false;
    document.open();document.write(html);document.close();
   }catch(e){
-   running=false;
-   label.textContent='Помилка з’єднання. Перевірте стан бази даних перед повторною спробою.';
+   buttons.forEach(b=>{b.disabled=false;});
+   label.textContent=(e&&e.message&&e.message!=='Failed to fetch')?('Помилка: '+e.message):'Помилка з’єднання. Перевірте стан бази даних перед повторною спробою.';
   }
  });
 })();
