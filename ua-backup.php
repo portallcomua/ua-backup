@@ -26,9 +26,6 @@ add_action('plugins_loaded', static function () {
 });
 
 register_activation_hook(__FILE__, static function () {
-    if (class_exists('UA_Backup_Sync')) {
-        UA_Backup_Sync::ensure_sync_key();
-    }
     $dir = WP_CONTENT_DIR . '/ua-backups';
     if (!is_dir($dir)) {
         wp_mkdir_p($dir);
