@@ -1,0 +1,22 @@
+name: Build installable Free ZIP
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build WordPress plugin ZIP
+        run: |
+          mkdir -p package/ua-backup
+          cp ua-backup.php readme.txt package/ua-backup/
+          cp -R includes package/ua-backup/
+          cd package
+          zip -qr ../ua-backup-free.zip ua-backup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ua-backup-free-2.3.0
+          path: ua-backup-free.zip
+          retention-days: 90
