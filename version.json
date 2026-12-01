@@ -1,11 +1,11 @@
 {
-  "version": "2.2.8",
+  "version": "2.3.0",
   "name": "UA Backup",
   "slug": "ua-backup",
   "author": "UAServer",
-  "homepage": "https://uaserver.pp.ua/uabackup",
+  "homepage": "https://uaserver.pp.ua/ua-backup/",
   "requires": "6.0",
   "tested": "6.8",
   "requires_php": "7.4",
-  "changelog": "2.2.8: Added Localhost-to-Hosting incremental Sync (compares files and normalized database tables, skips matching content, updates only newer files and selected tables with URL rewrite and safety snapshot); hardened admin-ajax JSON handling against HTML proxy/WAF responses and reduced step budgets to 1.8s; fixed PHP 7.1-7.3 compatibility and installer wp-config regex syntax."
+  "changelog": "2.3.0: WordPress.org Free edition; full ZIP backup and standalone restore retained; external payment, PRO and custom updater code excluded."
 }

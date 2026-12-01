@@ -1,46 +1,22 @@
-# UA Backup 2.2.0
+# UA Backup
 
-Плагін WordPress для створення повного ZIP-бекапа (файли + база даних) і перенесення сайту на інший хостинг.
+UA Backup is the WordPress.org Free edition for complete website backups and restoration.
 
-## Що реалізовано
+## Features
+- Complete website files and database in one ZIP archive.
+- Real backup progress and ZIP integrity verification.
+- Backup list with download and delete actions.
+- Standalone installer for restoring or migrating a site.
+- Database connection test, table-prefix selection, administrator selection/creation.
+- Serialized-safe URL replacement and installer cleanup.
+- Ukrainian, English, Polish and German administration translations.
 
-- Створення повного ZIP-архіву з перевіркою цілісності.
-- Індикатор фактичного прогресу створення бекапа.
-- Захист від паралельного запуску копіювання.
-- Одноразовий ключ для запуску інсталятора.
-- Поетапне відновлення в порожню базу даних.
-- Перевірка доступу до БД, налаштування префікса таблиць.
-- Вибір адміністратора з копії або створення нового.
-- Оновлення адрес сайту з обробкою PHP serialized values.
-- Оновлення параметрів бази даних у wp-config.php.
-- Автоматичне очищення службових файлів після успішного перенесення.
+## Installation
+Upload the plugin ZIP in **Plugins → Add New → Upload Plugin**, activate it, then open **Tools → UA Backup**.
 
-## Вимоги
+## Restore
+Upload and extract the backup ZIP in the destination website root, open `installer.php`, enter the destination database details, and complete the restore.
 
-- WordPress 6.0+
-- PHP 7.4+
-- PHP ZipArchive
-- mysqli на хостингу, куди переноситься сайт
+This repository contains only the standalone Free edition. It does not contain PRO licensing, payment integrations, or the local-to-hosting update module.
 
-## Встановлення
-
-Завантажте ZIP плагіна через **Плагіни → Додати новий → Завантажити плагін**, активуйте та відкрийте **Інструменти → UA Backup**.
-
-## Перенесення
-
-1. Створіть бекап і скопіюйте одноразовий ключ, який покаже плагін.
-2. Завантажте ZIP бекапа в кореневу папку нового домену та розпакуйте.
-3. Відкрийте `/installer.php`, введіть ключ і дані порожньої бази.
-4. Перевірте підключення, відновіть базу, виберіть адміністратора та завершіть процес.
-5. Перевірте сайт і вхід в адмінку, перш ніж видаляти ZIP бекапа.
-
-**Увага:** не запускайте відновлення в базу з наявними таблицями. Перед перенесенням збережіть резервну копію файлів цільового хостингу.
-
-
-## Version 2.2.0
-
-- Accurate per-run backup progress; 100% is shown only after the archive has been saved.
-- Automatic updates from the GitHub repository.
-- Admin interface in Ukrainian, English, Polish, or German based on the WordPress locale.
-- Author: UAServer — https://uaserver.pp.ua
-- Plugin page: https://uaserver.pp.ua/uabackup
+Website: https://uaserver.pp.ua/ua-backup/
