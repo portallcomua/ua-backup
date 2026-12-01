@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   package:
     runs-on: ubuntu-latest
@@ -15,6 +17,17 @@ jobs:
           cp -R includes package/ua-backup/
           cd package
           zip -qr ../ua-backup-free.zip ua-backup
+      - name: Publish installable ZIP in repository
+        run: |
+          mkdir -p dist
+          cp ua-backup-free.zip dist/ua-backup-free.zip
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add dist/ua-backup-free.zip
+          if ! git diff --cached --quiet; then
+            git commit -m "Publish Free 2.3.0 installable ZIP"
+            git push
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: ua-backup-free-2.3.0
