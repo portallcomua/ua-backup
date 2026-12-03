@@ -40,6 +40,6 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: ua-backup-free-${{ env.VERSION }}
+          name: ua-backup-free-latest
           path: ua-backup-free.zip
           retention-days: 90
