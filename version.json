@@ -1,5 +1,5 @@
 {
-  "version": "2.3.2",
+  "version": "2.3.3",
   "name": "UA Backup",
   "slug": "ua-backup",
   "author": "UAServer",
@@ -7,6 +7,6 @@
   "requires": "6.0",
   "tested": "6.8",
   "requires_php": "7.4",
-  "changelog": "2.3.2: Added GitHub updates and the configurable admin footer advertising integration.",
+  "changelog": "2.3.3: Refined ad URL handling and Project Manager admin footer integration.",
   "package": "https://github.com/portallcomua/ua-backup/releases/latest/download/ua-backup-free.zip"
 }
