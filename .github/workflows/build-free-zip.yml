@@ -20,6 +20,7 @@ jobs:
           zip -qr ../ua-backup-free.zip ua-backup
       - name: Publish installable ZIP in repository
         run: |
+          VERSION="$(grep -m1 -E 'Version: [0-9]+\\.[0-9]+\\.[0-9]+' ua-backup.php | sed -E 's/.*Version: //')"
           mkdir -p dist
           cp ua-backup-free.zip dist/ua-backup-free.zip
           git config user.name "github-actions[bot]"
