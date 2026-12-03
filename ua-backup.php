@@ -47,7 +47,7 @@ register_activation_hook(__FILE__, static function () {
 if (!class_exists('UA_Backup_Free_Updater', false)) {
     final class UA_Backup_Free_Updater {
         const VERSION_URL = 'https://raw.githubusercontent.com/portallcomua/ua-backup/main/version.json';
-        const PACKAGE_URL = 'https://raw.githubusercontent.com/portallcomua/ua-backup/main/dist/ua-backup-free.zip';
+        const PACKAGE_URL = 'https://github.com/portallcomua/ua-backup/releases/latest/download/ua-backup-free.zip';
         const CACHE_KEY = 'uab_free_github_update_data';
 
         public function __construct() {
