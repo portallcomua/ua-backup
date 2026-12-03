@@ -1,5 +1,5 @@
 {
-  "version": "2.3.1",
+  "version": "2.3.2",
   "name": "UA Backup",
   "slug": "ua-backup",
   "author": "UAServer",
@@ -7,5 +7,5 @@
   "requires": "6.0",
   "tested": "6.8",
   "requires_php": "7.4",
-  "changelog": "2.3.1: Added the GitHub updater for the Free edition and the shared admin footer advertising controls."
+  "changelog": "2.3.2: Added GitHub updates and the configurable admin footer advertising integration."
 }
