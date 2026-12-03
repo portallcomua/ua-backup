@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build WordPress plugin ZIP
         run: |
-          VERSION="$(grep -m1 -E 'Version: [0-9]+\\.[0-9]+\\.[0-9]+' ua-backup.php | sed -E 's/.*Version: //')"
+          VERSION="$(grep -m1 'Version:' ua-backup.php | awk '{print $3}')"
           mkdir -p package/ua-backup
           cp ua-backup.php readme.txt package/ua-backup/
           cp -R includes package/ua-backup/
@@ -20,7 +20,7 @@ jobs:
           zip -qr ../ua-backup-free.zip ua-backup
       - name: Publish installable ZIP in repository
         run: |
-          VERSION="$(grep -m1 -E 'Version: [0-9]+\\.[0-9]+\\.[0-9]+' ua-backup.php | sed -E 's/.*Version: //')"
+          VERSION="$(grep -m1 'Version:' ua-backup.php | awk '{print $3}')"
           mkdir -p dist
           cp ua-backup-free.zip dist/ua-backup-free.zip
           git config user.name "github-actions[bot]"
