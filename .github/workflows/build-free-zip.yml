@@ -1,43 +1,48 @@
-name: Build installable Free ZIP
+name: Build and publish UA Backup Free
 on:
   push:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: ua-backup-free-release
+  cancel-in-progress: false
 jobs:
   package:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Build WordPress plugin ZIP
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '7.4'
+          coverage: none
+      - name: Validate PHP
         run: |
+          set -euo pipefail
+          php -l ua-backup.php
+          find includes -name '*.php' -print0 | xargs -0 -r -n1 php -l
+      - name: Build and verify Free ZIP
+        run: |
+          set -euo pipefail
           VERSION="$(grep -m1 'Version:' ua-backup.php | awk '{print $3}')"
           mkdir -p package/ua-backup
           cp ua-backup.php readme.txt package/ua-backup/
           cp -R includes package/ua-backup/
-          cd package
-          zip -qr ../ua-backup-free.zip ua-backup
-      - name: Publish installable ZIP in repository
+          (cd package && zip -qr ../ua-backup-free.zip ua-backup)
+          unzip -t ua-backup-free.zip
+          echo "$VERSION" > package-version.txt
+      - name: Publish permanent latest-release package
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="$(grep -m1 'Version:' ua-backup.php | awk '{print $3}')"
-          mkdir -p dist
-          cp ua-backup-free.zip dist/ua-backup-free.zip
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add dist/ua-backup-free.zip
-          if ! git diff --cached --quiet; then
-            git commit -m "Publish Free ${VERSION} installable ZIP"
-            for attempt in 1 2 3 4 5; do
-            git fetch origin main
-            git rebase origin/main
-            if git push origin HEAD:main; then
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "Could not publish archive after 5 synchronized attempts." >&2
-          exit 1
+          set -euo pipefail
+          VERSION="$(cat package-version.txt)"
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ua-backup-free.zip --clobber
+          else
+            gh release create "$TAG" ua-backup-free.zip --title "UA Backup Free $VERSION" --notes "Installable WordPress Free package. PHP and ZIP checks passed." --latest
           fi
       - uses: actions/upload-artifact@v4
         with:
