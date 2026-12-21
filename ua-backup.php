@@ -3,7 +3,7 @@
  * Plugin Name: UA Backup
  * Plugin URI: https://uaserver.pp.ua/ua-backup/
  * Description: Просте повне резервне копіювання та перенесення WordPress-сайтів.
- * Version: 2.3.7
+ * Version: 2.4.0
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua
  * License: GPLv2 or later
@@ -11,21 +11,31 @@
  */
 defined('ABSPATH') || exit;
 
-define('UAB_VERSION', '2.3.7');
+define('UAB_VERSION', '2.4.0');
+define('UAB_PRO_BUILD', true);
 define('UAB_FILE', __FILE__);
 define('UAB_DIR', plugin_dir_path(__FILE__));
 define('UAB_URL', plugin_dir_url(__FILE__));
 
 require_once UAB_DIR . 'includes/class-ua-backup-engine.php';
+require_once UAB_DIR . 'includes/class-ua-backup-pro-license.php';
+require_once UAB_DIR . 'includes/class-ua-backup-sync.php';
 require_once UAB_DIR . 'includes/class-ua-backup-i18n.php';
+require_once UAB_DIR . 'includes/class-ua-backup-updater.php';
 require_once UAB_DIR . 'includes/class-ua-backup-admin.php';
 
+new UA_Backup_Pro_License();
+new UA_Backup_Updater();
 
 add_action('plugins_loaded', static function () {
+    new UA_Backup_Sync();
     new UA_Backup_Admin();
 });
 
 register_activation_hook(__FILE__, static function () {
+    if (class_exists('UA_Backup_Sync')) {
+        UA_Backup_Sync::ensure_sync_key();
+    }
     $dir = WP_CONTENT_DIR . '/ua-backups';
     if (!is_dir($dir)) {
         wp_mkdir_p($dir);
@@ -42,88 +52,6 @@ register_activation_hook(__FILE__, static function () {
 });
 
 
-
-/* GitHub updater for the Free edition. */
-if (!class_exists('UA_Backup_Free_Updater', false)) {
-    final class UA_Backup_Free_Updater {
-        const VERSION_URL = 'https://raw.githubusercontent.com/portallcomua/ua-backup-pro/main/version.json';
-        const PACKAGE_URL = 'https://github.com/portallcomua/ua-backup-pro/releases/latest/download/ua-backup-free.zip';
-        const CACHE_KEY = 'uab_free_github_update_data_237';
-
-        public function __construct() {
-            add_filter('pre_set_site_transient_update_plugins', array($this, 'inject_update'));
-            add_filter('plugins_api', array($this, 'plugin_information'), 20, 3);
-            add_filter('upgrader_source_selection', array($this, 'fix_package_directory'), 10, 4);
-            add_filter('auto_update_plugin', array($this, 'enable_automatic_updates'), 10, 2);
-        }
-
-        private function remote_data() {
-            $cached = get_site_transient(self::CACHE_KEY);
-            if (is_array($cached) && !empty($cached['version'])) return $cached;
-            $response = wp_remote_get(self::VERSION_URL, array('timeout' => 8, 'redirection' => 3, 'headers' => array('Accept' => 'application/json', 'User-Agent' => 'UA-Backup-Free-Updater')));
-            if (is_wp_error($response) || (int) wp_remote_retrieve_response_code($response) !== 200) return is_array($cached) ? $cached : array();
-            $data = json_decode((string) wp_remote_retrieve_body($response), true);
-            if (!is_array($data) || empty($data['version']) || !preg_match('/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/', (string) $data['version'])) return is_array($cached) ? $cached : array();
-            $data['package'] = self::PACKAGE_URL;
-            set_site_transient(self::CACHE_KEY, $data, 6 * HOUR_IN_SECONDS);
-            return $data;
-        }
-
-        public function inject_update($transient) {
-            if (!is_object($transient) || empty($transient->checked)) return $transient;
-            $plugin = plugin_basename(UAB_FILE);
-            $data = $this->remote_data();
-            if (empty($data['version'])) return $transient;
-            if (version_compare((string) $data['version'], UAB_VERSION, '>')) {
-                $transient->response[$plugin] = (object) array(
-                    'slug' => 'ua-backup', 'plugin' => $plugin,
-                    'new_version' => (string) $data['version'],
-                    'url' => 'https://uaserver.pp.ua/ua-backup/',
-                    'package' => (string) $data['package'],
-                    'tested' => (string) ($data['tested'] ?? ''),
-                    'requires_php' => (string) ($data['requires_php'] ?? '7.4'),
-                );
-            } else {
-                unset($transient->response[$plugin]);
-            }
-            return $transient;
-        }
-
-        public function plugin_information($result, $action, $args) {
-            if ($action !== 'plugin_information' || empty($args->slug) || $args->slug !== 'ua-backup') return $result;
-            $data = $this->remote_data();
-            if (empty($data['version'])) return $result;
-            return (object) array(
-                'name' => 'UA Backup', 'slug' => 'ua-backup',
-                'version' => (string) $data['version'],
-                'author' => '<a href="https://uaserver.pp.ua">UAServer</a>',
-                'homepage' => 'https://uaserver.pp.ua/ua-backup/',
-                'download_link' => (string) $data['package'],
-                'requires' => (string) ($data['requires'] ?? '6.0'),
-                'tested' => (string) ($data['tested'] ?? ''),
-                'requires_php' => (string) ($data['requires_php'] ?? '7.4'),
-                'sections' => array('description' => 'Full WordPress backup and restore.', 'changelog' => (string) ($data['changelog'] ?? 'See the project page for changes.')),
-            );
-        }
-
-        public function fix_package_directory($source, $remote_source, $upgrader, $hook_extra) {
-            if (is_wp_error($source) || empty($hook_extra['plugin']) || $hook_extra['plugin'] !== plugin_basename(UAB_FILE)) return $source;
-            $folder = dirname(plugin_basename(UAB_FILE));
-            if ($folder === '.' || basename(untrailingslashit($source)) === $folder) return $source;
-            $target = trailingslashit(dirname(untrailingslashit($source))) . $folder;
-            if (is_dir($target)) return new WP_Error('uab_free_update_folder_exists', 'UA Backup update folder already exists. Please retry.');
-            if (!@rename(untrailingslashit($source), $target)) return new WP_Error('uab_free_update_folder_rename', 'Could not prepare the UA Backup update package.');
-            return trailingslashit($target);
-        }
-
-        public function enable_automatic_updates($update, $item) {
-            if (is_object($item) && !empty($item->plugin) && $item->plugin === plugin_basename(UAB_FILE)) return true;
-            return $update;
-        }
-    }
-    add_action('plugins_loaded', function() { new UA_Backup_Free_Updater(); }, 30);
-}
-
 /* UA Tools shared admin footer and UA Project Manager advertising integration. */
 if (!class_exists('UA_Tools_Admin_Promo', false)) {
     final class UA_Tools_Admin_Promo {
@@ -134,9 +62,10 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
             if (!$slug || isset(self::$items[$slug])) return;
             self::$items[$slug] = array('title' => trim(strip_tags((string)$title)));
             add_action('admin_menu', function() use ($slug, $title) {
-                add_options_page(
+                add_submenu_page(
+                    'ua-backup',
                     $title . ' — ' . (strpos((string)get_locale(), 'uk') === 0 ? 'Реклама' : 'Promotion'),
-                    $title . ' — ' . (strpos((string)get_locale(), 'uk') === 0 ? 'Реклама' : 'Promotion'),
+                    (strpos((string)get_locale(), 'uk') === 0 ? 'Реклама' : 'Promotion'),
                     'manage_options',
                     'ua-tools-promo-' . $slug,
                     function() use ($slug) { UA_Tools_Admin_Promo::settings_page($slug); }
@@ -160,7 +89,7 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
             ));
             $uk = strpos((string)get_locale(), 'uk') === 0;
             $save_url = admin_url('options.php');
-            echo '<div class="wrap"><h1>' . esc_html(self::$items[$slug]['title']) . ' — ' . esc_html($uk ? 'Блок «Всі плагіни» та реклама' : 'All plugins and advertising') . '</h1>';
+            echo '<div class="wrap"><h1>' . esc_html(self::$items[$slug]['title']) . ' — ' . esc_html($uk ? 'Налаштування реклами' : 'Advertising settings') . '</h1>';
             echo '<form method="post" action="' . esc_url($save_url) . '">';
             settings_fields('ua_tools_admin_promo_group_' . $slug);
             echo '<input type="hidden" name="' . esc_attr(self::option_key($slug)) . '[enabled]" value="0">';
@@ -230,6 +159,9 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
 
         public static function render_footer($slug) {
             if (!current_user_can('manage_options')) return;
+            if (!function_exists('get_current_screen')) return;
+            $screen = get_current_screen();
+            if (!$screen || false === strpos((string)$screen->id, 'ua-backup')) return;
             $o = get_option(self::option_key($slug), array());
             if (empty($o['enabled'])) return;
             $ad = self::project_ad(absint($o['project_id'] ?? 0));
@@ -258,4 +190,4 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
     add_action('admin_init', array('UA_Tools_Admin_Promo', 'register_settings'), 20);
 }
 
-if (class_exists('UA_Tools_Admin_Promo')) { UA_Tools_Admin_Promo::boot('ua-backup', 'UA Backup'); }
+if (class_exists('UA_Tools_Admin_Promo')) { UA_Tools_Admin_Promo::boot('ua-backup-pro', 'UA Backup PRO'); }

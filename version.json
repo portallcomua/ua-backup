@@ -1,5 +1,5 @@
 {
-  "version": "2.3.7",
+  "version": "2.4.0",
   "name": "UA Backup",
   "slug": "ua-backup",
   "author": "UAServer",
@@ -7,6 +7,6 @@
   "requires": "6.0",
   "tested": "6.8",
   "requires_php": "7.4",
-  "changelog": "2.3.7: Free edition now receives future updates from the unified ua-backup-pro repository.",
-  "package": "https://github.com/portallcomua/ua-backup/releases/latest/download/ua-backup-free.zip"
+  "changelog": "Move Free and PRO admin pages and advertising settings under the UA Backup menu.",
+  "package": "https://github.com/portallcomua/ua-backup/releases/latest/download/ua-backup-pro.zip"
 }

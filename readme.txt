@@ -1,78 +1,60 @@
 === UA Backup ===
 Contributors: portallcomua
-Tags: backup, restore, migration, database
+Tags: backup, restore, migration, database, sync
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 2.3.3
+Stable tag: 2.3.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Create a complete WordPress backup containing website files and the database in one ZIP archive. Restore or migrate a site with the included standalone installer.
+UA Backup PRO includes the complete backup and restore workflow plus the existing local-to-hosting site update feature. PRO activation and payments are managed centrally by UA Project Manager / Pay Box.
 
 == Description ==
 
-UA Backup creates a complete backup of your WordPress website. Website files and the database are packaged into a ZIP archive that you can download and store safely.
+UA Backup PRO is the paid edition of UA Backup. It retains all Free backup and restore tools and unlocks the existing incremental update workflow that transfers selected changed files and database tables from a local development site to a hosting website.
 
-The plugin includes a standalone installer for restoring the backup on a new hosting account or moving a site to another server. The installer updates the site URL and database settings and supports changing the database table prefix.
+The PRO feature compares local and remote files and normalized database tables, leaves matching content untouched, lets the administrator review and select changes, rewrites local URLs to the hosting URL, and creates a safety snapshot before applying selected database changes.
 
-== Features ==
+Payments and license status are handled by UA Project Manager / Pay Box. Freemius and Privat Konvert details, product price, product ID, plan ID and secret key are configured centrally in Project Manager and are not stored in this plugin.
 
-* Full website files and database backup in one ZIP archive.
-* Progress indicator that reports the real backup process.
-* ZIP integrity verification before a backup is made available.
-* Protection against starting multiple backup jobs at the same time.
-* Backup archive list with download and delete actions.
-* Standalone installer included in the archive.
-* Database connection test before restoration.
-* Option to choose a database table prefix.
-* Select an administrator from the backup or create a new administrator.
-* Keep the existing administrator password when no new password is entered.
-* Serialized-data-safe site URL replacement during restoration.
-* Automatic update of database settings in wp-config.php.
-* Cleanup of temporary installer files after successful restoration.
-* Ukrainian, English, Polish and German administration translations.
+== Free and PRO ==
+
+* Free: complete ZIP backup, download, and restore from the standalone installer.
+* PRO: everything in Free, plus updating an existing hosting website from the local copy using the built-in local-to-hosting update workflow.
 
 == Installation ==
 
-1. Upload the plugin ZIP through Plugins -> Add New -> Upload Plugin.
-2. Activate UA Backup.
-3. Open Tools -> UA Backup.
+1. Deactivate and remove the Free UA Backup plugin before installing UA Backup PRO. Do not keep both editions active at the same time.
+2. Upload the UA Backup PRO ZIP through Plugins -> Add New -> Upload Plugin.
+3. Activate UA Backup PRO.
+4. Open Tools -> UA Backup and check the PRO activation status.
 
-== Creating a backup ==
+== Local site to hosting update ==
 
-1. Open Tools -> UA Backup.
-2. Click Create backup.
-3. Wait until the progress indicator confirms completion.
-4. Download the ZIP archive from the backups list.
+1. Install and activate UA Backup PRO on both the local source site and the destination hosting site.
+2. Activate PRO using the same purchaser email or the configured domain license.
+3. On the destination site, enable receiving updates and copy its synchronization key.
+4. On the local site, enter the destination URL and synchronization key.
+5. Analyze the differences, review the changed files and database tables, and select what should be updated.
+6. Keep the pre-update snapshot option enabled, then apply the selected changes.
+7. Verify the destination website after the update.
 
-== Restoring or migrating a site ==
+Important: updating selected database tables can overwrite newer live data in those tables. Review the selection carefully. Keep a separate backup of the hosting website before major updates.
 
-1. Create a new, empty database on the destination hosting.
-2. Upload the backup ZIP to the destination website root and extract it.
-3. Open https://your-domain.example/installer.php.
-4. Enter the destination database details and test the connection.
-5. Complete the restore and verify the website and administrator login.
+== Payments ==
 
-Important: create an additional backup of the destination hosting files and database before replacing an existing website. Keep the original ZIP until the restored website has been checked.
-
-== Frequently Asked Questions ==
-
-= Does the backup include the database? =
-
-Yes. UA Backup packages the website files and database in one ZIP archive.
-
-= Can I move my website to another hosting provider? =
-
-Yes. Upload and extract the archive on the destination server, then run installer.php and enter the destination database details.
-
-= What PHP version is required? =
-
-PHP 7.4 or newer, with the ZipArchive extension enabled.
+The Freemius checkout and Privat Konvert payment options are supplied by the UA Project Manager / Pay Box service configured with slug `ua-backup`. Prices and payment credentials are not hardcoded in UA Backup PRO.
 
 == Changelog ==
 
+= 2.3.6 =
+* Cache successful Pay Box license status checks for 15 minutes.
+* Add a request lock to prevent simultaneous duplicate status API calls.
+* Cache temporary API errors briefly to avoid repeated requests during outages.
+
+
 = 2.3.0 =
-* Prepared the WordPress.org Free edition as a standalone backup and restore plugin.
-* Removed external payment, license, PRO and custom GitHub update code from the WordPress.org edition.
-* Kept complete ZIP backup and standalone restore functionality.
+* PRO edition built from the complete UA Backup 2.2.8 backup and restore engine.
+* Connected PRO status, Freemius checkout and Privat Konvert requests to UA Project Manager / Pay Box.
+* Restricted the existing local-to-hosting update workflow to active PRO installations.

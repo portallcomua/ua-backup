@@ -1,22 +1,15 @@
-# UA Backup
+# UA Backup PRO 2.3.0
 
-UA Backup is the WordPress.org Free edition for complete website backups and restoration.
+Paid edition of UA Backup. Includes the full ZIP backup and standalone restore workflow plus the existing local-to-hosting update feature.
 
-## Features
-- Complete website files and database in one ZIP archive.
-- Real backup progress and ZIP integrity verification.
-- Backup list with download and delete actions.
-- Standalone installer for restoring or migrating a site.
-- Database connection test, table-prefix selection, administrator selection/creation.
-- Serialized-safe URL replacement and installer cleanup.
-- Ukrainian, English, Polish and German administration translations.
+## Payment integration
+PRO activation, Freemius checkout, and Privat Konvert payment requests are connected to UA Project Manager / Pay Box. Configure the service with slug `ua-backup` in Project Manager. No price, Freemius IDs, secrets, or Privat Konvert credentials are hardcoded in this repository.
 
-## Installation
-Upload the plugin ZIP in **Plugins → Add New → Upload Plugin**, activate it, then open **Tools → UA Backup**.
+## Free vs PRO
+- **Free:** complete ZIP backup, download, and restore.
+- **PRO:** Free features plus the existing incremental update of an existing hosting site from a local copy.
 
-## Restore
-Upload and extract the backup ZIP in the destination website root, open `installer.php`, enter the destination database details, and complete the restore.
-
-This repository contains only the standalone Free edition. It does not contain PRO licensing, payment integrations, or the local-to-hosting update module.
+## Install
+Remove/deactivate the Free edition before installing this PRO package. Install PRO on both the local source and destination hosting sites to use the protected update endpoint.
 
 Website: https://uaserver.pp.ua/ua-backup/

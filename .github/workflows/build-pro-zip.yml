@@ -1,0 +1,65 @@
+name: Build and publish UA Backup Free + PRO
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ua-backup-release
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '7.4'
+          coverage: none
+      - name: Validate PHP
+        run: |
+          set -euo pipefail
+          php -l ua-backup.php
+          php -l build/free/ua-backup.php
+          find includes build/free -name '*.php' -print0 | xargs -0 -r -n1 php -l
+      - name: Build and verify PRO ZIP
+        run: |
+          set -euo pipefail
+          VERSION="$(grep -m1 'Version:' ua-backup.php | awk '{print $3}')"
+          mkdir -p package-pro/ua-backup
+          cp ua-backup.php readme.txt package-pro/ua-backup/
+          cp -R includes package-pro/ua-backup/
+          (cd package-pro && zip -qr ../ua-backup-pro.zip ua-backup)
+          unzip -t ua-backup-pro.zip
+          echo "$VERSION" > package-version.txt
+      - name: Build and verify Free ZIP
+        run: |
+          set -euo pipefail
+          VERSION="$(cat package-version.txt)"
+          mkdir -p package-free/ua-backup/includes
+          cp build/free/ua-backup.php package-free/ua-backup/ua-backup.php
+          cp build/free/readme.txt package-free/ua-backup/readme.txt
+          cp includes/class-ua-backup-engine.php includes/class-ua-backup-i18n.php includes/class-ua-backup-admin.php includes/installer-template.php package-free/ua-backup/includes/
+          (cd package-free && zip -qr ../ua-backup-free.zip ua-backup)
+          unzip -t ua-backup-free.zip
+          test "$(grep -m1 'Version:' package-free/ua-backup/ua-backup.php | awk '{print $3}')" = "$VERSION"
+      - name: Publish both packages to the same release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(cat package-version.txt)"
+          TAG="v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" ua-backup-pro.zip ua-backup-free.zip --clobber
+          else
+            gh release create "$TAG" ua-backup-pro.zip ua-backup-free.zip --title "UA Backup $VERSION (Free + PRO)" --notes "Installable WordPress Free and PRO packages. PHP syntax and ZIP integrity checks passed." --latest
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ua-backup-packages-latest
+          path: |
+            ua-backup-pro.zip
+            ua-backup-free.zip
+          retention-days: 90
