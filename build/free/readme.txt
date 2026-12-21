@@ -4,7 +4,7 @@ Tags: backup, restore, migration, database
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 2.4.0
+Stable tag: 2.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -71,6 +71,9 @@ Yes. Upload and extract the archive on the destination server, then run installe
 PHP 7.4 or newer, with the ZipArchive extension enabled.
 
 == Changelog ==
+
+= 2.4.1 =
+* Synchronize the Free release metadata with the unified GitHub update channel.
 
 = 2.3.0 =
 * Prepared the WordPress.org Free edition as a standalone backup and restore plugin.
