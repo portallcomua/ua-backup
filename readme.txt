@@ -4,7 +4,7 @@ Tags: backup, restore, migration, database, sync
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 2.4.0
+Stable tag: 2.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -47,6 +47,9 @@ Important: updating selected database tables can overwrite newer live data in th
 The Freemius checkout and Privat Konvert payment options are supplied by the UA Project Manager / Pay Box service configured with slug `ua-backup`. Prices and payment credentials are not hardcoded in UA Backup PRO.
 
 == Changelog ==
+
+= 2.4.1 =
+* Synchronize the Free and PRO release metadata for the unified GitHub updater.
 
 = 2.3.6 =
 * Cache successful Pay Box license status checks for 15 minutes.
