@@ -147,31 +147,48 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
             if ($exists !== $table) return null;
             $today = current_time('Y-m-d');
             $rows = $wpdb->get_results($wpdb->prepare(
-                "SELECT banner_html,banner_url FROM {$table} WHERE project_id=%d AND status='active' AND (start_date IS NULL OR start_date<=%s) AND (end_date IS NULL OR end_date>=%s) ORDER BY id DESC",
-                $project_id, $today, $today
+                "SELECT banner_html,banner_image,target_url,project_ids FROM {$table} WHERE status='active' AND start_date<=%s AND end_date>=%s ORDER BY id DESC LIMIT 50",
+                $today, $today
             ), ARRAY_A);
-            return !empty($rows) ? $rows[0] : null;
+            foreach ((array)$rows as $row) {
+                $ids = json_decode((string)$row['project_ids'], true);
+                if (is_array($ids) && in_array((int)$project_id, array_map('intval', $ids), true)) return $row;
+            }
+            return null;
         }
 
         public static function render_footer($slug) {
             if (!current_user_can('manage_options')) return;
+            if (!function_exists('get_current_screen')) return;
+            $screen = get_current_screen();
+            $parent = self::$items[$slug]['parent'] ?? $slug;
+            if (!$screen || false === strpos((string)$screen->id, $parent)) return;
             $o = get_option(self::option_key($slug), array());
-            if (!is_array($o) || empty($o['enabled'])) return;
+            if (empty($o['enabled'])) return;
             $ad = self::project_ad(absint($o['project_id'] ?? 0));
-            $html = $ad && !empty($ad['banner_html']) ? $ad['banner_html'] : (string)($o['html'] ?? '');
-            $url = $ad && !empty($ad['banner_url']) ? $ad['banner_url'] : (string)($o['url'] ?? '');
-            if ($html === '' && !empty($o['image_id'])) {
-                $img = wp_get_attachment_image((int)$o['image_id'], 'large', false, array('style'=>'max-width:100%;height:auto'));
-                if ($img) $html = $img;
+            $html = '';
+            if ($ad) {
+                if (!empty($ad['banner_html'])) {
+                    $html = wp_kses_post($ad['banner_html']);
+                    if (!empty($ad['target_url']) && stripos($html, '<a ') === false) $html = '<a href="' . esc_url($ad['target_url']) . '" target="_blank" rel="noopener noreferrer">' . $html . '</a>';
+                } elseif (!empty($ad['banner_image'])) $html = '<a href="' . esc_url($ad['target_url']) . '" target="_blank" rel="noopener noreferrer"><img src="' . esc_url($ad['banner_image']) . '" alt="" style="max-width:100%;height:auto"></a>';
             }
-            if ($html === '') return;
-            echo '<div style="margin:20px 0 0;padding:12px;text-align:center">';
-            if ($url) echo '<a href="' . esc_url($url) . '" target="_blank" rel="noopener noreferrer">';
-            echo wp_kses_post($html);
-            if ($url) echo '</a>';
+            if (!$html && !empty($o['html'])) {
+                $html = current_user_can('unfiltered_html') ? $o['html'] : wp_kses_post($o['html']);
+                if (!empty($o['url']) && stripos($html, '<a ') === false) $html = '<a href="' . esc_url($o['url']) . '" target="_blank" rel="noopener noreferrer">' . $html . '</a>';
+            }
+            if (!$html && !empty($o['image_id'])) {
+                $src = wp_get_attachment_image_url((int)$o['image_id'], 'large');
+                if ($src) { $img = '<img src="' . esc_url($src) . '" alt="" style="max-width:100%;height:auto">'; $html = !empty($o['url']) ? '<a href="' . esc_url($o['url']) . '" target="_blank" rel="noopener noreferrer">' . $img . '</a>' : $img; }
+            }
+            $uk = strpos((string)get_locale(), 'uk') === 0;
+            echo '<div class="ua-tools-admin-promo" style="box-sizing:border-box;margin:24px 20px 12px 0;padding:14px 18px;background:#fff;border:1px solid #dcdcde;border-radius:8px;display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap">';
+            echo '<a href="https://uaserver.pp.ua" target="_blank" rel="noopener noreferrer" style="font-weight:700;text-decoration:none">' . esc_html($uk ? 'Всі плагіни' : 'All plugins') . '</a>';
+            if ($html) echo '<div style="flex:1;min-width:240px;text-align:center">' . $html . '</div>';
             echo '</div>';
         }
     }
-    add_action('admin_init', array('UA_Tools_Admin_Promo', 'register_settings'));
+    add_action('admin_init', array('UA_Tools_Admin_Promo', 'register_settings'), 20);
 }
-UA_Tools_Admin_Promo::boot('ua-backup', 'UA Backup', 'ua-backup');
+
+if (class_exists('UA_Tools_Admin_Promo')) { UA_Tools_Admin_Promo::boot('ua-backup', 'UA Backup', 'ua-backup'); }
