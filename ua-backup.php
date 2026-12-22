@@ -139,6 +139,19 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
             }
         }
 
+        private static function remote_project_ad($slug) {
+            $url = 'https://uaserver.pp.ua/wp-json/uapm/v1/ad/' . rawurlencode((string) $slug);
+            $response = wp_remote_get($url, array(
+                'timeout' => 5,
+                'redirection' => 2,
+                'headers' => array('Accept' => 'application/json', 'User-Agent' => 'UA-Backup-Admin-Ads/2.4.2')
+            ));
+            if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) return null;
+            $payload = json_decode((string) wp_remote_retrieve_body($response), true);
+            if (!is_array($payload) || empty($payload['active']) || empty($payload['html'])) return null;
+            return array('banner_html' => wp_kses_post((string) $payload['html']), 'banner_image' => '', 'target_url' => '');
+        }
+
         private static function project_ad($project_id) {
             global $wpdb;
             if (!$project_id) return null;
@@ -165,7 +178,8 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
             if (!$screen || false === strpos((string)$screen->id, $parent)) return;
             $o = get_option(self::option_key($slug), array());
             if (empty($o['enabled'])) return;
-            $ad = self::project_ad(absint($o['project_id'] ?? 0));
+            $ad = self::remote_project_ad($slug);
+            if (!$ad) $ad = self::project_ad(absint($o['project_id'] ?? 0));
             $html = '';
             if ($ad) {
                 if (!empty($ad['banner_html'])) {
