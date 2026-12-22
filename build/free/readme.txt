@@ -4,7 +4,7 @@ Tags: backup, restore, migration, database
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 2.4.1
+Stable tag: 2.4.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -72,7 +72,10 @@ PHP 7.4 or newer, with the ZipArchive extension enabled.
 
 == Changelog ==
 
-= 2.4.1 =
+= 2.4.2 =
+* Refresh the Free updater cache after release version changes.
+
+= 2.4.2 =
 * Synchronize the Free release metadata with the unified GitHub update channel.
 
 = 2.3.0 =
