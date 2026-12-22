@@ -29,7 +29,7 @@ final class UA_Backup_Pro_License {
         $response = wp_remote_get($url, [
             'timeout' => 12,
             'redirection' => 2,
-            'headers' => ['Accept' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.0'],
+            'headers' => ['Accept' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.2'],
         ]);
         if (is_wp_error($response)) {
             return ['error' => $response->get_error_message()];
@@ -48,9 +48,32 @@ final class UA_Backup_Pro_License {
      */
     public static function service_data(): array {
         $email = self::buyer_email();
-        $key = 'uab_pro_service_' . md5($email . '|' . determine_locale());
+        $locale = determine_locale();
+        $key = 'uab_pro_service_' . md5($email . '|' . $locale);
         $cached = get_transient($key);
-        return is_array($cached) ? $cached : [];
+        $has_offer = is_array($cached) && (
+            !empty($cached['checkout_url']) ||
+            !empty($cached['url']) ||
+            !empty($cached['privat_enabled'])
+        );
+        $ttl = $has_offer ? 12 * HOUR_IN_SECONDS : 5 * MINUTE_IN_SECONDS;
+        if (is_array($cached) && !empty($cached['_checked']) && (time() - (int) $cached['_checked']) < $ttl) {
+            return $cached;
+        }
+
+        // Fetch the service on the PRO admin screen; retry quickly while it is not configured.
+        $data = self::get_json('service', [
+            'service' => self::SERVICE,
+            'locale' => $locale,
+        ]);
+        $data['_checked'] = time();
+        $has_offer = !empty($data['enabled']) && (
+            !empty($data['checkout_url']) ||
+            !empty($data['url']) ||
+            !empty($data['privat_enabled'])
+        );
+        set_transient($key, $data, $has_offer ? 12 * HOUR_IN_SECONDS : 5 * MINUTE_IN_SECONDS);
+        return $data;
     }
 
     /**
@@ -207,7 +230,7 @@ final class UA_Backup_Pro_License {
         if ($email && !is_email($email)) wp_send_json_error(['message' => 'Вкажіть коректний email.'], 400);
         $response = wp_remote_post(self::API_BASE . '/privat/request', [
             'timeout' => 15,
-            'headers' => ['Accept' => 'application/json', 'Content-Type' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.0'],
+            'headers' => ['Accept' => 'application/json', 'Content-Type' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.2'],
             'body' => wp_json_encode([
                 'service' => self::SERVICE,
                 'identity' => $identity,
