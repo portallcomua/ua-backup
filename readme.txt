@@ -4,7 +4,7 @@ Tags: backup, restore, migration, database, sync
 Requires at least: 6.0
 Tested up to: 6.8
 Requires PHP: 7.4
-Stable tag: 2.4.1
+Stable tag: 2.4.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -48,7 +48,10 @@ The Freemius checkout and Privat Konvert payment options are supplied by the UA 
 
 == Changelog ==
 
-= 2.4.1 =
+= 2.4.2 =
+* Fetch the configured Pay Box service on the PRO screen so checkout and license options appear after setup.
+
+= 2.4.2 =
 * Synchronize the Free and PRO release metadata for the unified GitHub updater.
 
 = 2.3.6 =
