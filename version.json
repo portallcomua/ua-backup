@@ -1,5 +1,5 @@
 {
-  "version": "2.4.1",
+  "version": "2.4.2",
   "name": "UA Backup",
   "slug": "ua-backup",
   "author": "UAServer",
@@ -7,6 +7,6 @@
   "requires": "6.0",
   "tested": "6.8",
   "requires_php": "7.4",
-  "changelog": "Update release 2.4.1: synchronized Free and PRO package versions and preserved the unified GitHub updater endpoints.",
+  "changelog": "Update release 2.4.2: fixed Pay Box service discovery for PRO checkout and refreshed updater caches for Free and PRO.",
   "package": "https://github.com/portallcomua/ua-backup/releases/latest/download/ua-backup-pro.zip"
 }
