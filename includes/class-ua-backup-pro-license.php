@@ -21,7 +21,7 @@ final class UA_Backup_Pro_License {
 
     private static function site_domain(): string {
         $host = wp_parse_url(home_url('/'), PHP_URL_HOST);
-        return strtolower((string) $host);
+        return strtolower(preg_replace('/^www\\./i', '', rtrim((string) $host, '.')));
     }
 
     private static function get_json(string $path, array $query = []): array {
@@ -29,7 +29,7 @@ final class UA_Backup_Pro_License {
         $response = wp_remote_get($url, [
             'timeout' => 12,
             'redirection' => 2,
-            'headers' => ['Accept' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.2'],
+            'headers' => ['Accept' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.3'],
         ]);
         if (is_wp_error($response)) {
             return ['error' => $response->get_error_message()];
@@ -103,7 +103,7 @@ final class UA_Backup_Pro_License {
         }
 
         try {
-            $data = self::get_json('status', [
+            $data = self::get_json('license/status', [
                 'service' => self::SERVICE,
                 'email' => $email,
                 'domain' => $domain,
@@ -116,11 +116,32 @@ final class UA_Backup_Pro_License {
         }
     }
 
+    private static function status_is_active(array $status): bool {
+        // UA Project Manager returns valid/status/environment (not premium/state).
+        // Keep compatibility with older responses while accepting explicit whitelist.
+        $environment = strtolower((string) ($status['environment'] ?? 'production'));
+        $allowed = ['', '0', 'production', 'live', 'whitelist', 'manual', 'gift', 'privat_konvert', 'privat'];
+        if (!in_array($environment, $allowed, true)) return false;
+        $state = strtolower((string) ($status['status'] ?? $status['state'] ?? ''));
+        if (in_array($state, ['revoked', 'expired', 'inactive', 'not_found', 'unverified', 'sandbox'], true)) return false;
+        if (array_key_exists('valid', $status)) return !empty($status['valid']);
+        return !empty($status['premium']) && in_array($state, ['active', 'unlimited', 'valid', 'paid', 'premium', 'whitelist', 'manual', 'gift', 'privat_konvert'], true);
+    }
+
     public static function is_active(): bool {
-        // Read local cached entitlement only; this method must be safe to call
-        // from page rendering and AJAX feature guards.
-        $status = self::status_data(false);
-        return !empty($status['premium']) && in_array((string) ($status['state'] ?? ''), ['active', 'unlimited'], true);
+        // Read local cached entitlement only; this method is safe for feature guards.
+        return self::status_is_active(self::status_data(false));
+    }
+
+    private static function checkout_url(): string {
+        $service = self::service_data();
+        $url = (string) ($service['checkout_url'] ?? $service['url'] ?? '');
+        if (stripos($url, 'https://') !== 0) return '';
+        return esc_url_raw(add_query_arg([
+            'user_email' => self::buyer_email(),
+            'readonly_user' => 'true',
+            'cancel_url' => admin_url('admin.php?page=ua-backup'),
+        ], $url));
     }
 
     public static function render_upgrade_box(): void {
@@ -130,6 +151,7 @@ final class UA_Backup_Pro_License {
         $service = self::service_data();
         $email = self::buyer_email();
         $active = self::is_active();
+        $checkoutUrl = self::checkout_url();
         $nonce = wp_create_nonce('uab_pro_payment');
         ?>
         <section style="background:#fff;border:1px solid #c3c4c7;border-left:4px solid #2271b1;border-radius:8px;padding:18px 22px;margin:20px 0">
@@ -138,8 +160,8 @@ final class UA_Backup_Pro_License {
             <p>Перевірка ліцензії виконується лише після натискання кнопки та за email адміністратора і доменом цього сайту: <code><?php echo esc_html(self::site_domain()); ?></code>.</p>
             <p><button type="button" class="button" id="uab-pro-check">Перевірити активацію</button></p>
             <div id="uab-pro-message" role="status" aria-live="polite" style="margin:8px 0"></div>
-            <?php if (!empty($service['enabled']) && !empty($service['checkout_url'])): ?>
-                <p><a class="button button-primary" href="<?php echo esc_url($service['checkout_url']); ?>" target="_blank" rel="noopener noreferrer">Придбати PRO через Freemius</a></p>
+            <?php if (!empty($service['enabled']) && !empty($checkoutUrl)): ?>
+                <p><a class="button button-primary" href="<?php echo esc_url($checkoutUrl); ?>" target="_blank" rel="noopener noreferrer">Придбати PRO через Freemius</a></p>
             <?php endif; ?>
             <?php if (!empty($service['enabled']) && !empty($service['privat_enabled'])): ?>
                 <hr>
@@ -230,7 +252,7 @@ final class UA_Backup_Pro_License {
         if ($email && !is_email($email)) wp_send_json_error(['message' => 'Вкажіть коректний email.'], 400);
         $response = wp_remote_post(self::API_BASE . '/privat/request', [
             'timeout' => 15,
-            'headers' => ['Accept' => 'application/json', 'Content-Type' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.2'],
+            'headers' => ['Accept' => 'application/json', 'Content-Type' => 'application/json', 'User-Agent' => 'UA-Backup-PRO/2.4.3'],
             'body' => wp_json_encode([
                 'service' => self::SERVICE,
                 'identity' => $identity,
