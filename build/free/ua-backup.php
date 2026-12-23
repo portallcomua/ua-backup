@@ -3,7 +3,7 @@
  * Plugin Name: UA Backup
  * Plugin URI: https://uaserver.pp.ua/ua-backup/
  * Description: Просте повне резервне копіювання та перенесення WordPress-сайтів.
- * Version: 2.4.2
+ * Version: 2.4.3
  * Author: UAServer
  * Author URI: https://uaserver.pp.ua
  * License: GPLv2 or later
@@ -11,7 +11,7 @@
  */
 defined('ABSPATH') || exit;
 
-define('UAB_VERSION', '2.4.2');
+define('UAB_VERSION', '2.4.3');
 define('UAB_FILE', __FILE__);
 define('UAB_DIR', plugin_dir_path(__FILE__));
 define('UAB_URL', plugin_dir_url(__FILE__));
@@ -216,7 +216,7 @@ if (!class_exists('UA_Tools_Admin_Promo', false)) {
             $response = wp_remote_get($url, array(
                 'timeout' => 5,
                 'redirection' => 2,
-                'headers' => array('Accept' => 'application/json', 'User-Agent' => 'UA-Backup-Admin-Ads/2.4.2')
+                'headers' => array('Accept' => 'application/json', 'User-Agent' => 'UA-Backup-Admin-Ads/2.4.3')
             ));
             if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) return null;
             $payload = json_decode((string) wp_remote_retrieve_body($response), true);
