@@ -1,4 +1,4 @@
-# UA Backup PRO 2.3.0
+# UA Backup PRO 2.4.3
 
 Paid edition of UA Backup. Includes the full ZIP backup and standalone restore workflow plus the existing local-to-hosting update feature.
 
