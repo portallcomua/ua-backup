@@ -23,10 +23,15 @@ jobs:
           php -l ua-backup.php
           php -l build/free/ua-backup.php
           find includes build/free -name '*.php' -print0 | xargs -0 -r -n1 php -l
+          grep -q "get_json('license/status'" includes/class-ua-backup-pro-license.php
+          grep -q "array_key_exists('valid'" includes/class-ua-backup-pro-license.php
+          grep -q "'whitelist'" includes/class-ua-backup-pro-license.php
+          grep -q "'user_email' => self::buyer_email()" includes/class-ua-backup-pro-license.php
       - name: Build and verify PRO ZIP
         run: |
           set -euo pipefail
           VERSION="$(grep -m1 'Version:' ua-backup.php | awk '{print $3}')"
+          test "$(php -r '$v=json_decode(file_get_contents("version.json"),true); echo $v["version"]??"";')" = "$VERSION"
           mkdir -p package-pro/ua-backup
           cp ua-backup.php readme.txt package-pro/ua-backup/
           cp -R includes package-pro/ua-backup/
