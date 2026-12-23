@@ -1,5 +1,5 @@
 {
-  "version": "2.4.2",
+  "version": "2.4.3",
   "name": "UA Backup",
   "slug": "ua-backup",
   "author": "UAServer",
@@ -7,6 +7,6 @@
   "requires": "6.0",
   "tested": "6.8",
   "requires_php": "7.4",
-  "changelog": "Update release 2.4.2: fixed Pay Box service discovery for PRO checkout and refreshed updater caches for Free and PRO.",
+  "changelog": "Update release 2.4.3: fixed Pay Box license/status route and response mapping, whitelist activation, and Freemius checkout email binding.",
   "package": "https://github.com/portallcomua/ua-backup/releases/latest/download/ua-backup-pro.zip"
 }
