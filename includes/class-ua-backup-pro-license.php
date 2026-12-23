@@ -238,7 +238,7 @@ final class UA_Backup_Pro_License {
         delete_transient('uab_pro_status_' . md5($email . '|' . self::site_domain()));
         $status = self::status_data(true);
         wp_send_json_success([
-            'active' => !empty($status['premium']) && in_array((string) ($status['state'] ?? ''), ['active', 'unlimited'], true),
+            'active' => self::status_is_active($status),
             'message' => !empty($status['error']) ? $status['error'] : 'Перевірку завершено.',
         ]);
     }
